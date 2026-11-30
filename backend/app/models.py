@@ -1,0 +1,153 @@
+"""Database tables. Plain SQLAlchemy types only, so the schema moves to PostgreSQL unchanged.
+
+Farmer / Bidder / Both labels are NOT stored: they are computed from `listings` and `bids`.
+"""
+from datetime import datetime, timezone
+
+from sqlalchemy import (
+    Boolean, DateTime, Float, ForeignKey, Integer, String, Index, func,
+)
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from .database import Base
+
+
+def utcnow() -> datetime:
+    # Stored as naive UTC so SQLite and PostgreSQL behave the same.
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+class User(Base):
+    """Created the first time someone sells or bids. The name is the user name (unique, see index below)."""
+    __tablename__ = "users"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(String(80))
+    phone: Mapped[str] = mapped_column(String(10), index=True)
+    location: Mapped[str] = mapped_column(String(160), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class Listing(Base):
+    __tablename__ = "listings"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    farmer_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    crop_name: Mapped[str] = mapped_column(String(60), index=True)
+    is_custom_crop: Mapped[bool] = mapped_column(Boolean, default=False)
+    quantity_kg: Mapped[float] = mapped_column(Float)
+    base_price: Mapped[float] = mapped_column(Float)
+    photo_url: Mapped[str] = mapped_column(String(255))
+    location: Mapped[str] = mapped_column(String(160))
+    quality_grade: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    closes_at: Mapped[datetime] = mapped_column(DateTime, index=True)
+    # active | closed | deal_pending | sold | cancelled
+    status: Mapped[str] = mapped_column(String(20), default="active", index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+    farmer: Mapped[User] = relationship()
+    bids: Mapped[list["Bid"]] = relationship(back_populates="listing", order_by="Bid.created_at")
+    selections: Mapped[list["Selection"]] = relationship(back_populates="listing", order_by="Selection.id")
+
+
+class Bid(Base):
+    """Every bid is kept as history. The graph uses each bidder's highest bid."""
+    __tablename__ = "bids"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    listing_id: Mapped[int] = mapped_column(ForeignKey("listings.id", ondelete="CASCADE"), index=True)
+    bidder_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    amount: Mapped[float] = mapped_column(Float)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+    listing: Mapped[Listing] = relationship(back_populates="bids")
+    bidder: Mapped[User] = relationship()
+
+
+class Selection(Base):
+    __tablename__ = "selections"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    listing_id: Mapped[int] = mapped_column(ForeignKey("listings.id", ondelete="CASCADE"), index=True)
+    bidder_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    rank: Mapped[str] = mapped_column(String(10))  # primary | backup1 | backup2
+    status: Mapped[str] = mapped_column(String(12))  # selected | declined | completed | waiting
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+    listing: Mapped[Listing] = relationship(back_populates="selections")
+    bidder: Mapped[User] = relationship()
+
+
+class Notification(Base):
+    __tablename__ = "notifications"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    message: Mapped[str] = mapped_column(String(300))
+    type: Mapped[str] = mapped_column(String(30))
+    listing_id: Mapped[int | None] = mapped_column(ForeignKey("listings.id", ondelete="SET NULL"), nullable=True)
+    is_read: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class Product(Base):
+    """AgriMart item added by an admin. Removed products are hidden (kept for old orders)."""
+    __tablename__ = "products"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(String(80))
+    category: Mapped[str] = mapped_column(String(20), index=True)  # seeds | fertilizers | equipment
+    brand: Mapped[str] = mapped_column(String(60))
+    price: Mapped[float] = mapped_column(Float)  # ₹ per item
+    stock: Mapped[int] = mapped_column(Integer)
+    photo_url: Mapped[str] = mapped_column(String(255))
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class Coupon(Base):
+    """10% AgriMart reward. One per completed crop sale (listing), used on one order."""
+    __tablename__ = "coupons"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    code: Mapped[str] = mapped_column(String(20), unique=True)
+    percent: Mapped[int] = mapped_column(Integer, default=10)
+    listing_id: Mapped[int | None] = mapped_column(ForeignKey("listings.id", ondelete="SET NULL"), unique=True, nullable=True)
+    status: Mapped[str] = mapped_column(String(10), default="available")  # available | used
+    used_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+    listing: Mapped[Listing | None] = relationship()
+
+
+class Order(Base):
+    """'Buy now' order for one product. Cash on delivery; no online payment yet."""
+    __tablename__ = "orders"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    product_id: Mapped[int] = mapped_column(ForeignKey("products.id"), index=True)
+    quantity: Mapped[int] = mapped_column(Integer)
+    unit_price: Mapped[float] = mapped_column(Float)
+    subtotal: Mapped[float] = mapped_column(Float)
+    discount: Mapped[float] = mapped_column(Float, default=0)
+    total: Mapped[float] = mapped_column(Float)
+    coupon_id: Mapped[int | None] = mapped_column(ForeignKey("coupons.id"), nullable=True)
+    address: Mapped[str] = mapped_column(String(200))
+    status: Mapped[str] = mapped_column(String(12), default="placed")  # placed | delivered | cancelled
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+    user: Mapped[User] = relationship()
+    product: Mapped[Product] = relationship()
+    coupon: Mapped[Coupon | None] = relationship()
+
+
+class Message(Base):
+    """Chat about a deal. One conversation per (listing, buyer): the farmer and the buyer they chose."""
+    __tablename__ = "messages"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    listing_id: Mapped[int] = mapped_column(ForeignKey("listings.id", ondelete="CASCADE"))
+    buyer_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    sender_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    body: Mapped[str] = mapped_column(String(500))
+    is_read: Mapped[bool] = mapped_column(Boolean, default=False)  # read by the other person
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+Index("ix_messages_thread", Message.listing_id, Message.buyer_id, Message.id)
+Index("ix_bids_listing_bidder", Bid.listing_id, Bid.bidder_id)
+# No two users with the same name, ignoring upper/lower case ("ravi" == "Ravi").
+Index("uq_users_name_lower", func.lower(User.name), unique=True)

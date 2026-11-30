@@ -1,0 +1,28 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html { scroll-behavior: smooth; }
+  body { font-family: system-ui, -apple-system, 'Segoe UI', Roboto, 'Noto Sans', sans-serif; }
+  :focus-visible { outline: 3px solid #f5b83d; outline-offset: 2px; }
+}
+
+@layer components {
+  .btn { @apply inline-flex items-center justify-center gap-2 rounded-xl px-5 py-3 font-semibold min-h-[48px] transition disabled:opacity-50 disabled:cursor-not-allowed; }
+  .btn-primary { @apply btn bg-leaf-700 text-white hover:bg-leaf-800 active:bg-leaf-900; }
+  .btn-accent { @apply btn bg-harvest-500 text-soil-900 hover:bg-harvest-400; }
+  .btn-outline { @apply btn border-2 border-leaf-700 text-leaf-800 bg-white hover:bg-leaf-50; }
+  .btn-ghost { @apply btn text-leaf-800 hover:bg-leaf-50; }
+  .btn-danger { @apply btn border-2 border-red-700 text-red-800 bg-white hover:bg-red-50; }
+  .btn-sm { @apply px-3 py-2 min-h-[40px] text-sm rounded-lg; }
+  .card { @apply bg-white rounded-2xl shadow-sm border border-soil-100; }
+  .input { @apply w-full rounded-xl border-2 border-soil-200 bg-white px-4 py-3 text-base min-h-[48px] focus:border-leaf-600 focus:outline-none; }
+  .input-error { @apply border-red-600; }
+  .label { @apply block font-semibold mb-1.5 text-soil-800; }
+  .field-error { @apply mt-1 text-sm text-red-700 font-medium; }
+  .section-title { @apply text-2xl sm:text-3xl font-bold text-leaf-900; }
+  .chip { @apply inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold; }
+  .scroll-row { @apply flex gap-4 overflow-x-auto pb-3 snap-x snap-mandatory; scrollbar-width: thin; }
+  .scroll-row > * { @apply snap-start shrink-0; }
+}

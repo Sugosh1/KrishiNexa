@@ -1,0 +1,66 @@
+"""Central settings. Every value can be overridden from the environment / .env file."""
+import os
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+load_dotenv(BASE_DIR / ".env")
+
+
+def _int(name: str, default: int) -> int:
+    return int(os.getenv(name, default))
+
+
+def _float(name: str, default: float) -> float:
+    return float(os.getenv(name, default))
+
+
+APP_NAME = os.getenv("APP_NAME", "KrishiNexa")
+
+DATABASE_URL = os.getenv("DATABASE_URL", f"sqlite:///{BASE_DIR / 'krishinexa.db'}")
+
+UPLOAD_DIR = Path(os.getenv("UPLOAD_DIR", str(BASE_DIR / "uploads")))
+if not UPLOAD_DIR.is_absolute():
+    UPLOAD_DIR = (BASE_DIR / UPLOAD_DIR).resolve()
+MAX_UPLOAD_MB = _int("MAX_UPLOAD_MB", 5)
+ALLOWED_IMAGE_TYPES = {"jpeg": "jpg", "png": "png", "webp": "webp"}  # Pillow format -> file extension
+
+# Bidding can last from 1 minute (handy for demos) up to 7 days.
+MIN_AUCTION_MINUTES = _float("MIN_AUCTION_MINUTES", 1)
+MAX_AUCTION_DAYS = _float("MAX_AUCTION_DAYS", 7)
+# Grace so a farmer who picks "1 minute from now" is not rejected for the seconds spent submitting.
+AUCTION_MIN_GRACE_SECONDS = 45
+
+MIN_BID_INCREMENT = _float("MIN_BID_INCREMENT", 1)
+BID_RATE_LIMIT_COUNT = _int("BID_RATE_LIMIT_COUNT", 5)
+BID_RATE_LIMIT_SECONDS = _int("BID_RATE_LIMIT_SECONDS", 10)
+
+SELECTION_REMINDER_HOURS = _int("SELECTION_REMINDER_HOURS", 48)
+MAX_BACKUPS = 2
+
+# AgriMart and rewards
+REWARD_PERCENT = 10  # discount of the coupon a farmer gets for each completed crop sale
+PRODUCT_CATEGORIES = {"seeds": "Seeds", "fertilizers": "Fertilizers", "equipment": "Equipment"}
+MAX_ORDER_QUANTITY = 99
+MAX_PRODUCT_PRICE = 5_000_000  # ₹ (a mini tractor fits; typos like 1e9 do not)
+CHAT_MESSAGE_MAX = 500
+AUTO_CLOSE_INTERVAL_SECONDS = _int("AUTO_CLOSE_INTERVAL_SECONDS", 15)
+
+# Live mandi prices: data.gov.in "Current Daily Price of Various Commodities from Various Markets (Mandi)".
+DATA_GOV_API_KEY = os.getenv("DATA_GOV_API_KEY", "")
+MANDI_RESOURCE_ID = os.getenv("MANDI_RESOURCE_ID", "9ef84268-d588-465a-a308-a864a43d0070")
+# "Variety-wise Daily Market Prices Data of Commodity": prices by date, used for the 7-day history.
+MANDI_HISTORY_RESOURCE_ID = os.getenv("MANDI_HISTORY_RESOURCE_ID", "35985678-0d79-46b4-9ed6-6f13308a1d24")
+MANDI_STATE = os.getenv("MANDI_STATE", "Karnataka")
+MANDI_CACHE_MINUTES = _int("MANDI_CACHE_MINUTES", 30)
+
+CORS_ORIGINS = [o.strip() for o in os.getenv("CORS_ORIGINS", "http://localhost:5173").split(",") if o.strip()]
+
+FRONTEND_DIST = BASE_DIR.parent / "frontend" / "dist"
+
+COMMON_CROPS = [
+    "Tomato", "Onion", "Potato", "Rice", "Wheat", "Maize",
+    "Chilli", "Cotton", "Sugarcane", "Groundnut", "Soybean", "Banana",
+]
+QUALITY_GRADES = ["High Quality", "Average Quality"]
