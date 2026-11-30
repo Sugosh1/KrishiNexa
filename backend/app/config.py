@@ -39,6 +39,12 @@ BID_RATE_LIMIT_SECONDS = _int("BID_RATE_LIMIT_SECONDS", 10)
 SELECTION_REMINDER_HOURS = _int("SELECTION_REMINDER_HOURS", 48)
 MAX_BACKUPS = 2
 
+# Voice assistant (Gemini Live). The key stays on the server; browsers get a short-lived, single-use token.
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
+GEMINI_LIVE_MODEL = os.getenv("GEMINI_LIVE_MODEL", "gemini-3.8-live")
+GEMINI_VOICE = os.getenv("GEMINI_VOICE", "")  # optional prebuilt voice name, e.g. "Kore"; empty = model default
+VOICE_SESSION_MINUTES = _int("VOICE_SESSION_MINUTES", 30)
+
 # AgriMart and rewards
 REWARD_PERCENT = 10  # discount of the coupon a farmer gets for each completed crop sale
 PRODUCT_CATEGORIES = {"seeds": "Seeds", "fertilizers": "Fertilizers", "equipment": "Equipment"}

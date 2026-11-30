@@ -25,6 +25,7 @@ The site name is set in one place: `frontend/src/config.js → APP_NAME`.
 | **Chat** | Chat icon in the top bar (with unread count) opens **Chats**. A chat opens between the farmer and the **buyer they chose**: "Chat with …" in the farmer's deal panel, "Chat with the farmer" on the buyer's listing page and in My Bids. Backups cannot chat until promoted; if a deal is declined that chat stays readable but closed. New messages appear within ~3 s (no refresh). Enter sends, Shift+Enter makes a new line; up to 500 characters. |
 | **Admin** | **Admin** button in the top bar opens the admin page directly (no password for now). **Users** tab: every user's name, phone, location, label (Farmer / Bidder / Both / Registered only), number of listings and bids, joined date, with search and a label filter. **Overview** tab: stats (incl. products, orders, coupons). **Listings** tab: all listings. **AgriMart products** tab: add a product (name, category Seeds / Fertilizers / Equipment, brand, price, stock, photo), edit it (incl. a new photo) or remove it. **AgriMart orders** tab: every order with buyer name and phone, product, quantity, total, coupon and address; mark **Delivered** or **Cancel** (gives back stock and coupon). |
 | **Crop Price** | Sidebar → **Crop Price** (government data from data.gov.in / Agmarknet). **Default view:** choose any **State** (Karnataka first); its prices are shown **district by district**, one simple table per district (Crop, Mandi, ₹ per kg, ₹ per quintal), with a **District** filter. The state list comes from today's data, so names match the government spelling. **Search** any crop (with suggestions): today's price in every state, one table per state (Mandi, District, ₹ per kg, ₹ per quintal), with a **State** filter. Variety is shown only when a mandi reports the same crop more than once. **Click any row** for a **7-day history** chart and table: that mandi vs. the all-India average. If the server cannot reach `api.data.gov.in` (or no key is set), every view shows **Sample data, not live** with example numbers, and switches to real data by itself once reachable. |
+| **Voice assistant** | **Speak** button (bottom right, every page). The farmer talks in any language (Kannada, Hindi, English, Tamil, Telugu, …); **Gemini 3.8 Live** answers by voice, sees this tab about once a second and does the task on the website: opens pages, clicks buttons, types into forms, chooses dropdown options, scrolls, goes back. On computers it uses **screen sharing of this tab** (the browser asks; pick "This tab"). Phones cannot share the screen, so there the site sends its own picture of the page instead (no prompt). Each click snaps to the nearest real button/field, preferring the one whose name matches what Gemini said, and is shown with a ring and outline. **Important actions need a spoken yes:** placing a bid, Place order, Start Bidding, choosing a buyer, Deal Declined, Mark deal as Completed, pop-up Confirm and admin changes (these buttons carry `data-confirm`; the action is refused unless Gemini passes `user_confirmed`). It cannot pick photos for you (it asks you to tap the photo button). Captions of what you and the assistant said are shown in the panel. |
 | **AgriMart** | Sidebar → **AgriMart**: 43 sample products with real photos (15 seeds, 12 fertilizers, 16 equipment) with category tabs and search. **Buy now** on a product: quantity, delivery address (pre-filled), optional reward coupon, total; **cash on delivery** (no online payment). Stock goes down; "Only N left" / "Out of stock". **My Orders** (name menu) lists your orders and their status. "Add product (Admin)" opens the admin product form. |
 | **Rewards** | Sidebar → **Rewards**. Each time a farmer presses **Mark deal as Completed**, they get one **10% AgriMart coupon** (code like `KN10-ABC234`) and a notification. One coupon = 10% off one order; it never expires; it is used up by that order (given back if the admin cancels the order). Only the farmer (seller) earns it. |
 
@@ -48,8 +49,8 @@ krishinexa/
 │   │   ├── config.py        # settings (env-overridable)
 │   │   ├── models.py        # users, listings, bids, selections, notifications
 │   │   ├── auth.py          # find the acting user from ?user=<name>
-│   │   ├── routers/         # users, listings & bids, selections, notifications, prices, shop, rewards, chats, admin
-│   │   ├── services/        # listing helpers + auto-close, labels, mandi prices, shop, rewards, pricing (AI hook)
+│   │   ├── routers/         # users, listings & bids, selections, notifications, prices, shop, rewards, chats, voice, admin
+│   │   ├── services/        # listing helpers + auto-close, labels, mandi prices, shop, rewards, voice (Gemini token), pricing (AI hook)
 │   │   ├── storage.py       # image upload checks + local storage
 │   │   └── realtime.py      # WebSocket rooms
 │   ├── seed.py              # resets the database and loads demo data
@@ -65,8 +66,9 @@ krishinexa/
         ├── i18n/en.js       # all UI text (add kn.js / hi.js later)
         ├── api.js           # adds ?user=<name> to every request
         ├── context/IdentityContext.jsx
-        ├── components/      # Header, Sidebar, DetailsModal, SignInModal, LiveAuctions, CropCard, BidGraph, BidPanel, SelectionPanel, …
-        └── pages/           # Home, SellCrop, ListingPage, AllAuctions, CropPrice, MyListings, MyBids, Admin, ComingSoon
+        ├── components/      # Header, Sidebar, VoiceAgent, ChatButton, BuyNowModal, BidGraph, BidPanel, SelectionPanel, …
+        ├── voice/           # voice assistant: audio.js (mic + playback), screen.js (tab share / page pictures), tools.js (actions)
+        └── pages/           # Home, SellCrop, ListingPage, AllAuctions, CropPrice, AgriMart, Rewards, Chats, MyListings, MyBids, MyOrders, Admin
 ```
 
 ---
@@ -132,6 +134,7 @@ To see a seed user's screens, press **Sign in** and type their name (e.g. `Rames
 8. **Crop Price:** sidebar → Crop Price → search `onion` → one table per state → click a row for the 7-day chart. Clear the search and pick another state from the **State** menu. Live data needs the server to reach `api.data.gov.in` with `DATA_GOV_API_KEY` set; otherwise sample data is clearly labelled.
 9. **Outbid notice:** bid on a listing in one tab, bid higher in another tab as someone else → the first user's bell shows "You are no longer the top bidder".
 10. **Chat:** sign in as `Lakshmi Devi` → chat icon → conversation with Anil Sharma about her onion deal; open another tab as `Anil Sharma` and reply. Or choose a buyer for a closed listing and press **Chat with …**.
+11. **Voice assistant** (needs `GEMINI_API_KEY`, a microphone, Chrome or Edge, and internet; it does not work inside the Snowsight preview): press **Speak** → allow the microphone → on a computer choose **This tab** to share → say e.g. "Show me onion prices in Kolar", "Go to AgriMart and buy two bags of Bharat Urea" (it reads the order back and waits for "yes"), or "Bid 30 rupees on the first tomato". Press **Stop** or say "stop".
 
 ---
 
@@ -143,6 +146,9 @@ To see a seed user's screens, press **Sign in** and type their name (e.g. `Rames
 | `DATA_GOV_API_KEY` | (empty) | Your data.gov.in API key for live mandi prices (keep it in `.env`, never in code) |
 | `MANDI_STATE` / `MANDI_CACHE_MINUTES` | `Karnataka` / `30` | Home state shown first on Crop Price, and how long fetched prices are reused |
 | `MANDI_RESOURCE_ID` / `MANDI_HISTORY_RESOURCE_ID` | data.gov.in ids | "Current Daily Price…" (today) and "Variety-wise Daily Market Prices…" (7-day history) datasets |
+| `GEMINI_API_KEY` | (empty) | Google AI Studio key for the voice assistant. Server only: browsers get a single-use, 30-minute token locked to the model, instructions and actions |
+| `GEMINI_LIVE_MODEL` / `GEMINI_VOICE` | `gemini-3.8-live` / (default) | Live model, and an optional prebuilt voice (e.g. `Kore`, `Puck`, `Aoede`) |
+| `VOICE_SESSION_MINUTES` | `30` | How long one voice session's token is valid |
 | `MIN_BID_INCREMENT` | `1` | ₹ per kg over the current top bid |
 | `BID_RATE_LIMIT_COUNT` / `_SECONDS` | `5` / `10` | Max bids per user per window |
 | `MAX_UPLOAD_MB` | `5` | Photo size limit |
@@ -162,4 +168,6 @@ To see a seed user's screens, press **Sign in** and type their name (e.g. `Rames
 - Not built yet: AI suggested price, online payments (AgriMart is cash on delivery), SMS/email notifications, delivery tracking.
 - **AgriMart product photos are for the private demo only.** They are real product photos (mostly manufacturer packaging, e.g. Seminis, Syngenta, VNR, IFFCO, Gromor) taken from public GitHub projects that give no licence, plus a few ImageNet sample photos; every source is listed in `backend/seed_assets/products/CREDITS.md`. Replace them with your own or licensed photos (Admin → AgriMart products → Edit) before the site is public. Prices and stock are made up.
 - Chat updates by checking every few seconds (no push), and only inside the site.
+- **Voice assistant was not tested against the real Gemini service:** the Snowsight sandbox cannot reach Google's servers. The token request was checked against the official `google-genai` library offline, and every website action (click, type, dropdown, scroll, pages, back, keys, confirmation rule, phone page pictures) is tested in a real browser without Gemini (the `window.knVoice.tools` test hook runs the same actions Gemini would ask for). Try it on your computer first and tell me what Gemini does wrong.
+- Voice assistant: while it is on, the farmer's voice and pictures of the tab go to Google Gemini (the panel says so). It sends the user's name and location in its instructions, never the phone number. Screen sharing exists only on computers; on phones the page picture may miss the sticky top bar after scrolling (the assistant can still open pages with `go_to_page`). Gemini sees about one picture per second, so it is slower than a person and may need to retry small buttons.
 - The sell/listing contact card shows "Email not provided" because people enter only name, phone and location.

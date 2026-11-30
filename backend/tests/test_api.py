@@ -19,6 +19,7 @@ from app.models import Listing  # noqa: E402
 from app.routers.chats import chat_limiter  # noqa: E402
 from app.routers.listings import bid_limiter  # noqa: E402
 from app.routers.shop import order_limiter  # noqa: E402
+from app.routers.voice import token_limiter  # noqa: E402
 
 
 @pytest.fixture(scope="module")
@@ -29,7 +30,7 @@ def client():
 
 @pytest.fixture(autouse=True)
 def _no_rate_limit():
-    for limiter in (bid_limiter, chat_limiter, order_limiter):
+    for limiter in (bid_limiter, chat_limiter, order_limiter, token_limiter):
         limiter.reset()
 
 
@@ -409,6 +410,59 @@ def test_chat_only_farmer_and_chosen_buyer(client):
     assert client.get(f"/api/chats/{lid}/{buyer_id}", params=buyer).json()["can_send"] is False
     assert client.post(f"/api/chats/{lid}/{backup_id}", json={"body": "Hello, I can buy."}, params=backup).status_code == 201
     assert len(client.get("/api/chats", params=farmer).json()["chats"]) == 2
+
+
+def test_voice_token_not_set_up(client, monkeypatch):
+    from app import config
+    monkeypatch.setattr(config, "GEMINI_API_KEY", "")
+    assert client.get("/api/voice/status").json()["enabled"] is False
+    r = client.post("/api/voice/token")
+    assert r.status_code == 503 and "GEMINI_API_KEY" in r.json()["detail"]
+
+
+def test_voice_token_locked_session(client, monkeypatch):
+    import json
+    import types as pytypes
+    from google.genai import _api_client
+    from app import config
+    sent = {}
+
+    def fake_request(self, method, path, body, http_options=None):
+        sent.update(path=path, body=body, version=self._http_options.api_version)
+        return pytypes.SimpleNamespace(body=json.dumps({"name": "auth_tokens/test-token"}), headers={})
+
+    monkeypatch.setattr(config, "GEMINI_API_KEY", "secret-server-key")
+    monkeypatch.setattr(_api_client.BaseApiClient, "request", fake_request)
+    me = new_user(client, "Voice Farmer", "9505050501", "Kolar, Karnataka")
+    r = client.post("/api/voice/token", params=me)
+    assert r.status_code == 200 and r.json()["token"] == "auth_tokens/test-token" and r.json()["model"] == "gemini-3.8-live"
+    assert "secret-server-key" not in r.text
+    body = sent["body"]
+    assert sent["path"] == "auth_tokens" and sent["version"] == "v1alpha" and body["uses"] == 1
+    setup = body["bidiGenerateContentSetup"]
+    assert setup["model"] == "models/gemini-3.8-live"
+    assert [f["name"] for f in setup["tools"][0]["functionDeclarations"]] == [
+        "click", "type_text", "scroll", "go_to_page", "go_back", "press_key", "stop_assistant"]
+    assert setup["generationConfig"]["responseModalities"] == ["AUDIO"]
+    instruction = setup["systemInstruction"]["parts"][0]["text"]
+    assert "Voice Farmer" in instruction and "9505050501" not in instruction  # name yes, phone never sent to Google
+    assert "user_confirmed" in json.dumps(setup["tools"]) and "Shall I go ahead?" in instruction
+    assert "systemInstruction.parts" in body["fieldMask"] and "tools" in body["fieldMask"]  # locked
+    codes = [client.post("/api/voice/token", params=me).status_code for _ in range(7)]
+    assert 429 in codes
+
+
+def test_voice_token_google_error_hides_key(client, monkeypatch):
+    from google.genai import _api_client
+    from app import config
+
+    def boom(self, *a, **k):
+        raise ConnectionError("https://generativelanguage.googleapis.com/?key=secret-server-key unreachable")
+
+    monkeypatch.setattr(config, "GEMINI_API_KEY", "secret-server-key")
+    monkeypatch.setattr(_api_client.BaseApiClient, "request", boom)
+    r = client.post("/api/voice/token")
+    assert r.status_code == 503 and "secret-server-key" not in r.text and "try again" in r.json()["detail"]
 
 
 def test_bid_rate_limit(client):

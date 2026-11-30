@@ -105,7 +105,7 @@ export default function BuyNowModal({ product, onClose, onBought }) {
           </dl>
           <p className="text-sm text-soil-600">{t('buy.cod')}</p>
           {error && <Notice kind="error">{error}</Notice>}
-          <button className="btn-primary w-full" disabled={busy || stock <= 0}>{busy && <Spinner className="h-5 w-5 text-white" />} {t('buy.place')}</button>
+          <button className="btn-primary w-full" disabled={busy || stock <= 0} data-confirm="place the order">{busy && <Spinner className="h-5 w-5 text-white" />} {t('buy.place')}</button>
         </form>
       )}
     </Modal>

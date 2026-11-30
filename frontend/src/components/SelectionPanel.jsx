@@ -158,7 +158,7 @@ export default function SelectionPanel({ listingId, status, onChanged }) {
       )}
       {actionError && <Notice kind="error">{actionError}</Notice>}
       {available.length > 0 && (
-        <button className="btn-primary w-full" disabled={!primary || busy}
+        <button className="btn-primary w-full" disabled={!primary || busy} data-confirm="choose this buyer and backups"
           onClick={() => run(() => api(`/api/listings/${listingId}/selection`, { method: 'POST', body: { primary_bidder_id: primary, backup_bidder_ids: backups } }))}>
           {busy && <Spinner className="h-5 w-5 text-white" />} {t('select.confirm')}
         </button>
@@ -174,7 +174,7 @@ function ConfirmModal({ open, title, body, onConfirm, onCancel, busy }) {
       <p className="text-soil-800">{body}</p>
       <div className="flex gap-3 justify-end mt-5">
         <button className="btn-ghost" onClick={onCancel}>{t('common.cancel')}</button>
-        <button className="btn-primary" onClick={onConfirm} disabled={busy}>{busy && <Spinner className="h-5 w-5 text-white" />} {t('common.confirm')}</button>
+        <button className="btn-primary" onClick={onConfirm} disabled={busy} data-confirm={title}>{busy && <Spinner className="h-5 w-5 text-white" />} {t('common.confirm')}</button>
       </div>
     </Modal>
   )

@@ -178,7 +178,7 @@ export default function SellCrop() {
         </div>
 
         {formError && <Notice kind="error">{formError}</Notice>}
-        <button className="btn-primary w-full text-lg" disabled={busy}>
+        <button className="btn-primary w-full text-lg" disabled={busy} data-confirm="put this crop up for auction">
           {busy && <Spinner className="h-5 w-5 text-white" />} {t('sellForm.submit')}
         </button>
       </form>

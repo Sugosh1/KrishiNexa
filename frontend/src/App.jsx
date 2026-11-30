@@ -3,6 +3,7 @@ import { Link, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import Header from './components/Header.jsx'
 import DetailsModal from './components/DetailsModal.jsx'
 import SignInModal from './components/SignInModal.jsx'
+import VoiceAgent from './components/VoiceAgent.jsx'
 import { Loading } from './components/ui.jsx'
 import { APP_NAME } from './config.js'
 import { useIdentity } from './context/IdentityContext.jsx'
@@ -103,6 +104,8 @@ export default function App() {
       </footer>
       <DetailsModal />
       <SignInModal />
+      {/* outside the per-user Suspense key: keeps running while it moves between pages */}
+      <VoiceAgent />
     </div>
   )
 }

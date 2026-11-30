@@ -81,7 +81,7 @@ export default function BidPanel({ listing, live, onPlaced }) {
             return <button key={extra} type="button" className="btn-outline btn-sm" onClick={() => { setAmount(String(v)); setError(null) }}>₹{v}</button>
           })}
         </div>
-        <button className="btn-accent w-full text-lg" disabled={busy}>{busy && <Spinner className="h-5 w-5" />} {t('bid.place')}</button>
+        <button className="btn-accent w-full text-lg" disabled={busy} data-confirm="place a bid">{busy && <Spinner className="h-5 w-5" />} {t('bid.place')}</button>
         {success && <Notice kind="success">✅ {success}</Notice>}
       </form>
 

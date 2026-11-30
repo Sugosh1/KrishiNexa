@@ -64,7 +64,7 @@ export default function Header() {
           {user ? (
             <button className="rounded-xl px-3 py-2 font-semibold hover:bg-leaf-700 hidden sm:inline-flex items-center gap-1" onClick={signOut}>🚪 {t('user.signOut')}</button>
           ) : (
-            <button className="rounded-xl px-3 py-2 font-semibold bg-harvest-500 text-soil-900 hover:bg-harvest-400" onClick={openSignIn}>{t('user.signIn')}</button>
+            <button className="rounded-xl px-3 py-2 font-semibold whitespace-nowrap bg-harvest-500 text-soil-900 hover:bg-harvest-400" onClick={openSignIn}>{t('user.signIn')}</button>
           )}
         </div>
       </header>

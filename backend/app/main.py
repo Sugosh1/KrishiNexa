@@ -11,7 +11,7 @@ from fastapi.staticfiles import StaticFiles
 from . import config
 from .database import SessionLocal, init_db
 from .realtime import rooms
-from .routers import admin, chats, listings, notifications, prices, rewards, selections, shop, users
+from .routers import admin, chats, listings, notifications, prices, rewards, selections, shop, users, voice
 from .services.listings import close_expired
 
 log = logging.getLogger("krishinexa")
@@ -73,7 +73,7 @@ async def security_headers(request: Request, call_next):
 
 
 for r in (users.router, listings.router, selections.router, notifications.router, prices.router, shop.router,
-          rewards.router, chats.router, admin.router):
+          rewards.router, chats.router, voice.router, admin.router):
     app.include_router(r)
 
 config.UPLOAD_DIR.mkdir(parents=True, exist_ok=True)

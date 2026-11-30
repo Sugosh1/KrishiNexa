@@ -286,7 +286,7 @@ function ProductForm({ product, categories, onSaved, onCancel }) {
       </div>
       {formError && <Notice kind="error">{formError}</Notice>}
       <div className="flex flex-wrap gap-3">
-        <button className="btn-primary" disabled={busy}>{busy && <Spinner className="h-5 w-5 text-white" />} {product ? t('admin.pUpdate') : t('admin.pSave')}</button>
+        <button className="btn-primary" disabled={busy} data-confirm={product ? 'save changes to this product' : 'add this product to AgriMart'}>{busy && <Spinner className="h-5 w-5 text-white" />} {product ? t('admin.pUpdate') : t('admin.pSave')}</button>
         {product && <button type="button" className="btn-ghost" onClick={onCancel}>{t('common.cancel')}</button>}
       </div>
     </form>
@@ -321,7 +321,7 @@ function OrdersAdmin() {
             <td className="whitespace-nowrap text-right">
               {o.status === 'placed' && (
                 <>
-                  <button className="btn-primary btn-sm" onClick={() => setStatus(o, 'delivered')}>{t('admin.markDelivered')}</button>
+                  <button className="btn-primary btn-sm" onClick={() => setStatus(o, 'delivered')} data-confirm="mark this order delivered">{t('admin.markDelivered')}</button>
                   <button className="btn-ghost btn-sm text-red-700" onClick={() => setCancelling(o)}>{t('admin.cancelOrder')}</button>
                 </>
               )}
@@ -342,7 +342,7 @@ function Confirm({ open, title, body, onConfirm, onCancel }) {
       <p className="text-soil-800">{body}</p>
       <div className="flex gap-3 justify-end mt-5">
         <button className="btn-ghost" onClick={onCancel}>{t('common.cancel')}</button>
-        <button className="btn-danger" disabled={busy} onClick={async () => { setBusy(true); try { await onConfirm() } finally { setBusy(false) } }}>
+        <button className="btn-danger" disabled={busy} data-confirm={title} onClick={async () => { setBusy(true); try { await onConfirm() } finally { setBusy(false) } }}>
           {busy && <Spinner className="h-5 w-5" />} {t('common.confirm')}
         </button>
       </div>
