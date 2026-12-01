@@ -41,6 +41,25 @@ Signing in returns a random session token (only its SHA-256 hash is stored). The
 
 ---
 
+## Put it online (Render)
+
+Render runs the site from your GitHub repo, so the steps are: push to GitHub, then connect the repo on Render.
+
+1. Push the project to GitHub (`git push`). `frontend/dist` (the built website) is committed on purpose, so Render needs no Node.
+2. On render.com, sign in with GitHub, then **New + > Blueprint**, pick your repo and click **Connect**. Render reads `render.yaml`.
+3. When it asks for **GEMINI_API_KEY**, paste your key (the voice assistant needs it). `DATA_GOV_API_KEY` is optional. Click **Apply**.
+4. Wait for the first deploy to finish (a few minutes). Your public link is shown at the top of the service page, like `https://krishinexa-xxxx.onrender.com`.
+5. The admin password is random: open your service > **Environment** > `ADMIN_PASSWORD`. Admin email: `admin.kndemo@gmail.com`.
+
+**The free plan forgets everything.** A free service sleeps after 15 minutes without visitors (the next visit takes about a minute to wake it) and its files are wiped each time it sleeps, restarts or redeploys. Accounts, listings and bids people create are lost, and the demo data is loaded again. Fine for showing it to people. To keep data, delete `render.yaml`, rename `render-permanent.yaml` to `render.yaml`, commit and push: it uses a paid plan with a 1 GB disk that survives restarts. Check Render's pricing page for the current price.
+
+**After you change the frontend**, run `npm run build` in `frontend/` and commit `frontend/dist` too, or the live site keeps the old pages.
+
+**Other things to know**
+- The demo accounts in this README have public passwords, so anyone who reads it can sign in as them on the live site. That is fine for a demo. A real launch needs a way to create the first admin without the demo data; that is not built yet.
+- Keep one server process (the start command does). Live bidding, chat and rate limits live in memory.
+- The voice assistant needs HTTPS, which Render gives you automatically.
+
 ## Folder structure
 
 ```
