@@ -2,7 +2,7 @@ import { Link } from 'react-router-dom'
 import { EmptyState, ErrorState, Loading, PageHeader, StatusPill } from '../components/ui.jsx'
 import { useIdentity } from '../context/IdentityContext.jsx'
 import { useFetch } from '../hooks/useData.js'
-import { t } from '../i18n/index.js'
+import { t, tName } from '../i18n/index.js'
 import { dateOnly, kg } from '../lib/format.js'
 
 /** Rewards: a 10% AgriMart coupon for every crop sale the farmer completes with a bidder. */
@@ -65,7 +65,7 @@ function CouponList({ p }) {
                 <StatusPill status={c.status} />
               </div>
               <p className="mt-3 font-mono text-lg font-bold tracking-wider" data-testid="coupon-code">{c.code}</p>
-              {c.sale && <p className="text-sm mt-1">{t('rewards.from', { qty: kg(c.sale.quantity_kg), crop: c.sale.crop_name })}</p>}
+              {c.sale && <p className="text-sm mt-1">{t('rewards.from', { qty: kg(c.sale.quantity_kg), crop: tName('crop', c.sale.crop_name) })}</p>}
               <p className="text-sm">{used && c.order_id ? t('rewards.usedOn', { id: c.order_id }) : t('rewards.earned', { when: dateOnly(c.created_at) })}</p>
             </li>
           )

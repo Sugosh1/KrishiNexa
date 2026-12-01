@@ -21,11 +21,27 @@ CREATE TABLE users (
 	name VARCHAR(80) NOT NULL, 
 	phone VARCHAR(10) NOT NULL, 
 	location VARCHAR(160) NOT NULL, 
+	email VARCHAR(120) NOT NULL, 
+	password_hash VARCHAR(200) NOT NULL, 
+	is_admin BOOLEAN NOT NULL, 
 	created_at TIMESTAMP WITHOUT TIME ZONE NOT NULL, 
-	PRIMARY KEY (id)
+	PRIMARY KEY (id), 
+	UNIQUE (email)
 );
 CREATE INDEX ix_users_phone ON users (phone);
 CREATE UNIQUE INDEX uq_users_name_lower ON users (lower(name));
+
+CREATE TABLE auth_sessions (
+	id SERIAL NOT NULL, 
+	user_id INTEGER NOT NULL, 
+	token_hash VARCHAR(64) NOT NULL, 
+	created_at TIMESTAMP WITHOUT TIME ZONE NOT NULL, 
+	expires_at TIMESTAMP WITHOUT TIME ZONE NOT NULL, 
+	PRIMARY KEY (id), 
+	FOREIGN KEY(user_id) REFERENCES users (id) ON DELETE CASCADE, 
+	UNIQUE (token_hash)
+);
+CREATE INDEX ix_auth_sessions_user_id ON auth_sessions (user_id);
 
 CREATE TABLE listings (
 	id SERIAL NOT NULL, 
@@ -39,9 +55,12 @@ CREATE TABLE listings (
 	quality_grade VARCHAR(30), 
 	closes_at TIMESTAMP WITHOUT TIME ZONE NOT NULL, 
 	status VARCHAR(20) NOT NULL, 
+	cancel_reason VARCHAR(12), 
+	parent_id INTEGER, 
 	created_at TIMESTAMP WITHOUT TIME ZONE NOT NULL, 
 	PRIMARY KEY (id), 
-	FOREIGN KEY(farmer_id) REFERENCES users (id)
+	FOREIGN KEY(farmer_id) REFERENCES users (id), 
+	FOREIGN KEY(parent_id) REFERENCES listings (id) ON DELETE SET NULL
 );
 CREATE INDEX ix_listings_closes_at ON listings (closes_at);
 CREATE INDEX ix_listings_crop_name ON listings (crop_name);
@@ -53,6 +72,8 @@ CREATE TABLE bids (
 	listing_id INTEGER NOT NULL, 
 	bidder_id INTEGER NOT NULL, 
 	amount FLOAT NOT NULL, 
+	quantity_kg FLOAT NOT NULL, 
+	withdrawn BOOLEAN NOT NULL, 
 	created_at TIMESTAMP WITHOUT TIME ZONE NOT NULL, 
 	PRIMARY KEY (id), 
 	FOREIGN KEY(listing_id) REFERENCES listings (id) ON DELETE CASCADE, 
@@ -114,6 +135,9 @@ CREATE TABLE selections (
 	bidder_id INTEGER NOT NULL, 
 	rank VARCHAR(10) NOT NULL, 
 	status VARCHAR(12) NOT NULL, 
+	price_per_kg FLOAT NOT NULL, 
+	quantity_kg FLOAT NOT NULL, 
+	completed_at TIMESTAMP WITHOUT TIME ZONE, 
 	created_at TIMESTAMP WITHOUT TIME ZONE NOT NULL, 
 	PRIMARY KEY (id), 
 	FOREIGN KEY(listing_id) REFERENCES listings (id) ON DELETE CASCADE, 

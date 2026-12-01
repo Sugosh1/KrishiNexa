@@ -1,4 +1,4 @@
-"""Admin page API. Open to everyone for now (prototype): login/privacy will be added later.
+"""Admin page API. Only accounts marked as admin (users.is_admin) can use it.
 
 Shows users with the details they entered, listings and overall stats, and manages AgriMart
 (add / edit / remove products, see orders and mark them delivered or cancelled).
@@ -13,10 +13,12 @@ from sqlalchemy import case, func, select, update
 from sqlalchemy.orm import Session as DBSession, selectinload
 
 from .. import config
+from ..auth import get_admin
 from ..database import get_db
 from ..models import Bid, Coupon, Listing, Order, Product, User
 from ..services.labels import LABELS, label_for, users_with_counts
-from ..services.listings import card, close_expired, notify
+from ..services.listings import cards, close_expired, notify
+from ..services.spam import bidder_rates, farmer_rates
 from ..services.shop import order_view, product_view
 from ..storage import get_storage, read_validated_image
 from ..utils import clean_text, iso, money
@@ -24,7 +26,7 @@ from ..utils import clean_text, iso, money
 # Seeds first, then fertilizers, then equipment (the order of config.PRODUCT_CATEGORIES).
 _CATEGORY_ORDER = case({k: i for i, k in enumerate(config.PRODUCT_CATEGORIES)}, value=Product.category, else_=99)
 
-router = APIRouter(prefix="/api/admin", tags=["admin"])
+router = APIRouter(prefix="/api/admin", tags=["admin"], dependencies=[Depends(get_admin)])
 
 
 @router.get("/stats")
@@ -59,15 +61,19 @@ def stats(db: DBSession = Depends(get_db)):
 @router.get("/users")
 def users(q: str | None = None, label: str | None = Query(None), db: DBSession = Depends(get_db)):
     term = clean_text(q, 60).lower() if q else ""
+    rows = users_with_counts(db)
+    ids = [u.id for u, _, _ in rows]
+    bidder, farmer = bidder_rates(db, ids), farmer_rates(db, ids)
     out = []
-    for u, nl, nb in users_with_counts(db):
+    for u, nl, nb in rows:
         lab = label_for(nl, nb)
         if label and lab != label:
             continue
-        if term and term not in u.name.lower() and term not in u.phone:
+        if term and term not in u.name.lower() and term not in u.phone and term not in u.email:
             continue
-        out.append({"id": u.id, "name": u.name, "phone": u.phone, "location": u.location, "label": lab,
-                    "listings": nl, "bids": nb, "joined": iso(u.created_at)})
+        out.append({"id": u.id, "name": u.name, "phone": u.phone, "email": u.email, "location": u.location,
+                    "label": lab, "is_admin": u.is_admin, "listings": nl, "bids": nb, "joined": iso(u.created_at),
+                    "spam_bidder": bidder.get(u.id, {}).get("rate"), "spam_farmer": farmer.get(u.id, {}).get("rate")})
     return out
 
 
@@ -75,9 +81,10 @@ def users(q: str | None = None, label: str | None = Query(None), db: DBSession =
 def listings(db: DBSession = Depends(get_db)):
     close_expired(db)
     rows = db.scalars(
-        select(Listing).options(selectinload(Listing.farmer), selectinload(Listing.bids)).order_by(Listing.created_at.desc())
+        select(Listing).options(selectinload(Listing.farmer), selectinload(Listing.bids).selectinload(Bid.bidder),
+                                selectinload(Listing.selections)).order_by(Listing.created_at.desc())
     ).all()
-    return [card(l) for l in rows]
+    return cards(db, rows)
 
 
 # ---------------------------------------------------------------- AgriMart

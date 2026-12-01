@@ -1,20 +1,35 @@
-from fastapi import APIRouter, Depends, HTTPException
+"""Accounts: sign up, sign in, sign out, and "who am I"."""
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 from sqlalchemy.orm import Session as DBSession
 
-from ..auth import find_user
+from .. import config
+from ..auth import (
+    check_password, end_session, find_by_email, find_user, get_current_user, hash_password, is_valid_email,
+    normalise_email, password_problem, request_token, start_session,
+)
 from ..database import get_db
 from ..models import User
+from ..ratelimit import RateLimiter
 from ..services.labels import label_for_user
+from ..services.spam import user_rates
 from ..utils import clean_text, is_valid_phone, iso
 
-router = APIRouter(prefix="/api/users", tags=["users"])
+router = APIRouter(prefix="/api/auth", tags=["login"])
+login_limiter = RateLimiter(config.LOGIN_RATE_LIMIT_COUNT, config.LOGIN_RATE_LIMIT_SECONDS)
 
 
-class NewUserIn(BaseModel):
-    name: str
-    phone: str
-    location: str
+class SignUpIn(BaseModel):
+    name: str = ""
+    phone: str = ""
+    location: str = ""
+    email: str = ""
+    password: str = ""
+
+
+class LoginIn(BaseModel):
+    email: str = ""
+    password: str = ""
 
 
 def user_out(db: DBSession, user: User) -> dict:
@@ -23,15 +38,24 @@ def user_out(db: DBSession, user: User) -> dict:
         "name": user.name,
         "phone": user.phone,
         "location": user.location,
+        "email": user.email,
+        "is_admin": user.is_admin,
         "created_at": iso(user.created_at),
         "label": label_for_user(db, user.id),
+        "spam": user_rates(db, user.id),
     }
 
 
-@router.post("", status_code=201)
-def create_user(body: NewUserIn, db: DBSession = Depends(get_db)):
-    """'Your details', asked before the first sale or bid. The name becomes the user name and must be new."""
-    name, location = clean_text(body.name, 40), clean_text(body.location, 160)
+def _client(request: Request) -> str:
+    return request.client.host if request.client else "?"
+
+
+@router.post("/signup", status_code=201)
+def sign_up(body: SignUpIn, request: Request, db: DBSession = Depends(get_db)):
+    """Create an account. The name becomes the public user name and must be new; only @gmail.com emails."""
+    if not login_limiter.allow(f"signup:{_client(request)}"):
+        raise HTTPException(status_code=429, detail="Too many attempts. Please wait a few minutes.")
+    name, location, email = clean_text(body.name, 40), clean_text(body.location, 160), normalise_email(body.email)
     errors = {}
     if len(name) < 2:
         errors["name"] = "Please enter your name."
@@ -41,18 +65,40 @@ def create_user(body: NewUserIn, db: DBSession = Depends(get_db)):
         errors["phone"] = "Enter a valid 10-digit phone number."
     if len(location) < 2:
         errors["location"] = "Please enter your location."
+    if not is_valid_email(email):
+        errors["email"] = "Enter a Gmail address ending in @gmail.com."
+    elif find_by_email(db, email):
+        errors["email"] = "An account with this email already exists. Please sign in."
+    if problem := password_problem(body.password):
+        errors["password"] = problem
     if errors:
-        status = 409 if list(errors) == ["name"] and "taken" in errors["name"] else 422
-        raise HTTPException(status_code=status, detail={"message": next(iter(errors.values())), "fields": errors})
-    user = User(name=name, phone=body.phone, location=location)
+        raise HTTPException(status_code=422, detail={"message": next(iter(errors.values())), "fields": errors})
+    user = User(name=name, phone=body.phone, location=location, email=email, password_hash=hash_password(body.password))
     db.add(user)
     db.commit()
-    return user_out(db, user)
+    return {"token": start_session(db, user), "user": user_out(db, user)}
 
 
-@router.get("/{name}")
-def get_user(name: str, db: DBSession = Depends(get_db)):
-    user = find_user(db, name)
-    if not user:
-        raise HTTPException(status_code=404, detail="No user with that name.")
+@router.post("/login")
+def log_in(body: LoginIn, request: Request, db: DBSession = Depends(get_db)):
+    email = normalise_email(body.email)
+    if not login_limiter.allow(f"login:{_client(request)}:{email}"):
+        raise HTTPException(status_code=429, detail="Too many sign-in attempts. Please wait a few minutes and try again.")
+    if not is_valid_email(email):
+        raise HTTPException(status_code=422, detail={"message": "Enter a Gmail address ending in @gmail.com.",
+                                                     "fields": {"email": "Enter a Gmail address ending in @gmail.com."}})
+    user = find_by_email(db, email)
+    if not user or not check_password(body.password, user.password_hash):
+        raise HTTPException(status_code=401, detail={"message": "Wrong email or password.", "code": "bad_login"})
+    return {"token": start_session(db, user), "user": user_out(db, user)}
+
+
+@router.post("/logout")
+def log_out(token: str | None = Depends(request_token), db: DBSession = Depends(get_db)):
+    end_session(db, token)
+    return {"ok": True}
+
+
+@router.get("/me")
+def me(user: User = Depends(get_current_user), db: DBSession = Depends(get_db)):
     return user_out(db, user)

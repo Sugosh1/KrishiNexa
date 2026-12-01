@@ -3,7 +3,8 @@ import { Link, useNavigate } from 'react-router-dom'
 import { api } from '../api.js'
 import { useIdentity } from '../context/IdentityContext.jsx'
 import { t } from '../i18n/index.js'
-import { perKg } from '../lib/format.js'
+import { kg, perKg, rupees } from '../lib/format.js'
+import { SpamChip } from './BidGraph.jsx'
 import Icon from './Icon.jsx'
 import { ErrorState, Loading, Modal, Notice, Spinner, StatusPill } from './ui.jsx'
 
@@ -42,9 +43,11 @@ export default function SelectionPanel({ listingId, status, onChanged }) {
   const toggleBackup = (id) => setBackups((b) => (b.includes(id) ? b.filter((x) => x !== id) : b.length < maxBackups ? [...b, id] : b))
   const choosePrimary = (id) => { setPrimary(id); setBackups((b) => b.filter((x) => x !== id)) }
 
+  if (view.status === 'cancelled') return <Notice>{t('select.cancelled')}</Notice>
+  const offer = (c) => `${perKg(c.amount)} × ${kg(c.quantity_kg)} = ${rupees(c.total)}`
+
   // ---- No bids ----
   if (view.no_bids) {
-    if (view.status === 'cancelled') return <Notice>{t('select.cancelled')}</Notice>
     return (
       <div className="card p-5 space-y-3">
         <h2 className="text-xl font-bold">{t('select.noBids')}</h2>
@@ -74,7 +77,8 @@ export default function SelectionPanel({ listingId, status, onChanged }) {
           <StatusPill status={view.status} />
         </div>
         <div className="rounded-xl bg-leaf-50 border-2 border-leaf-200 p-4">
-          <p className="text-sm font-semibold text-leaf-800 uppercase tracking-wide">{t('select.primary')} · {perKg(primarySel.amount)}</p>
+          <p className="text-sm font-semibold text-leaf-800 uppercase tracking-wide">{t('select.primary')}</p>
+          <p className="font-semibold text-leaf-900">{offer(primarySel)}</p>
           <p className="text-lg font-bold mt-1">{c.name}</p>
           <dl className="mt-2 grid sm:grid-cols-2 gap-x-4 gap-y-1 text-soil-800">
             <div>📞 <a className="font-semibold underline text-leaf-800" href={`tel:${c.phone}`}>{c.phone}</a></div>
@@ -96,7 +100,7 @@ export default function SelectionPanel({ listingId, status, onChanged }) {
             <ul className="space-y-1">
               {['backup1', 'backup2'].filter((r) => sel[r]).map((r) => (
                 <li key={r} className="flex justify-between rounded-lg bg-soil-50 px-3 py-2">
-                  <span><b>{sel[r].rank_label}</b> · {sel[r].label}</span><span className="font-semibold">{perKg(sel[r].amount)}</span>
+                  <span><b>{t(`select.${r}`)}</b> · {sel[r].label}</span><span className="font-semibold text-right">{offer(sel[r])}</span>
                 </li>
               ))}
             </ul>
@@ -110,7 +114,8 @@ export default function SelectionPanel({ listingId, status, onChanged }) {
           </div>
         )}
         {actionError && <Notice kind="error">{actionError}</Notice>}
-        <ConfirmModal open={confirm === 'complete'} title={t('select.complete')} body={t('select.completeConfirm', { name: c.name })} busy={busy}
+        <ConfirmModal open={confirm === 'complete'} title={t('select.complete')} busy={busy}
+          body={<>{t('select.completeConfirm', { name: c.name })} {primarySel.quantity_kg < view.listing.quantity_kg && <b>{t('select.restRelisted', { qty: kg(view.listing.quantity_kg - primarySel.quantity_kg) })}</b>}</>}
           onCancel={() => setConfirm(null)} onConfirm={() => run(() => api(`/api/listings/${listingId}/selection/complete`, { method: 'POST' }))} />
         <ConfirmModal open={confirm === 'decline'} title={t('select.decline')} busy={busy}
           body={sel.backup1 ? t('select.declineConfirm', { next: sel.backup1.label }) : t('select.declineNoBackup')}
@@ -127,6 +132,7 @@ export default function SelectionPanel({ listingId, status, onChanged }) {
       <div>
         <h2 className="text-xl font-bold">{t('select.title')}</h2>
         <p className="text-soil-700">{t('select.hint', { n: maxBackups })}</p>
+        <p className="text-sm text-soil-600">{t('select.rankedByTotal')}</p>
       </div>
       {!available.length ? <Notice>{t('select.allDeclined')}</Notice> : (
         <ul className="space-y-2">
@@ -137,7 +143,8 @@ export default function SelectionPanel({ listingId, status, onChanged }) {
               <li key={c.bidder_id} className={`rounded-xl border-2 p-3 flex flex-wrap items-center gap-3 ${c.declined ? 'opacity-50 border-soil-100' : isPrimary ? 'border-leaf-600 bg-leaf-50' : bIdx >= 0 ? 'border-harvest-500 bg-harvest-400/10' : 'border-soil-100'}`}>
                 <div className="flex-1 min-w-[10rem]">
                   <p className="font-bold">{c.label} {i === 0 && <span className="chip bg-harvest-400 text-soil-900 ml-1">👑 {t('graph.topBid')}</span>}</p>
-                  <p className="text-leaf-800 font-semibold">{perKg(c.amount)}</p>
+                  <p className="text-leaf-800 font-semibold">{offer(c)}</p>
+                  <p className="text-sm">{t('spam.label')}: <SpamChip spam={c.spam} /></p>
                   {c.declined && <p className="text-sm text-red-700">{t('select.declinedBefore')}</p>}
                 </div>
                 {!c.declined && (

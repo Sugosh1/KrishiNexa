@@ -40,3 +40,10 @@ async def history(crop: str, state: str | None = None, district: str | None = No
     """Last 7 days of modal prices for the crop: India average, and the given mandi if any."""
     clean = lambda v: clean_text(v, 80) if v else None  # noqa: E731
     return await run_in_threadpool(mandi.history, _crop(crop), clean(state), clean(district), clean(market))
+
+
+@router.get("/suggest")
+async def suggest(crop: str = Query(..., description="Crop being sold"),
+                  location: str = Query("", description="Farmer's location; the state is read from it")):
+    """Suggested base price: today's average mandi (modal) price for the crop in the farmer's state, ₹ per kg."""
+    return await run_in_threadpool(mandi.suggest_price, _crop(crop), clean_text(location, 160))

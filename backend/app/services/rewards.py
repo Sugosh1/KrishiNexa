@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session as DBSession
 from .. import config
 from ..models import Coupon, Listing
 from ..utils import iso
-from .listings import notify
+from .listings import deal, notify
 
 _ALPHABET = string.ascii_uppercase.replace("O", "").replace("I", "") + "23456789"  # no 0/O, 1/I mix-ups
 
@@ -36,6 +36,7 @@ def coupon_view(c: Coupon, order_id: int | None = None) -> dict:
     return {
         "id": c.id, "code": c.code, "percent": c.percent, "status": c.status,
         "created_at": iso(c.created_at), "used_at": iso(c.used_at), "order_id": order_id,
-        "sale": {"listing_id": c.listing.id, "crop_name": c.listing.crop_name, "quantity_kg": c.listing.quantity_kg}
+        "sale": {"listing_id": c.listing.id, "crop_name": c.listing.crop_name,
+                 "quantity_kg": sold.quantity_kg if (sold := deal(c.listing)) else c.listing.quantity_kg}
         if c.listing else None,
     }

@@ -1,13 +1,13 @@
 import { lazy, Suspense, useEffect } from 'react'
 import { Link, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import Header from './components/Header.jsx'
-import DetailsModal from './components/DetailsModal.jsx'
-import SignInModal from './components/SignInModal.jsx'
+import AuthModal from './components/AuthModal.jsx'
 import VoiceAgent from './components/VoiceAgent.jsx'
 import { Loading } from './components/ui.jsx'
 import { APP_NAME } from './config.js'
 import { useIdentity } from './context/IdentityContext.jsx'
-import { t } from './i18n/index.js'
+import { prefetch } from './hooks/useData.js'
+import { t, useLanguage } from './i18n/index.js'
 import AllAuctions from './pages/AllAuctions.jsx'
 import Home from './pages/Home.jsx'
 import MyBids from './pages/MyBids.jsx'
@@ -19,13 +19,14 @@ import SellCrop from './pages/SellCrop.jsx'
 // Heavier pages (charts, admin tables) load on demand to keep the first page light on slow phones.
 const ListingPage = lazy(() => import('./pages/ListingPage.jsx'))
 const Admin = lazy(() => import('./pages/Admin.jsx'))
-const CropPrice = lazy(() => import('./pages/CropPrice.jsx'))
+const loadCropPrice = () => import('./pages/CropPrice.jsx')
+const CropPrice = lazy(loadCropPrice)
 const AgriMart = lazy(() => import('./pages/AgriMart.jsx'))
 const Chats = lazy(() => import('./pages/Chats.jsx'))
 
-/** "My ..." pages: shown once this browser knows your user name (after your first sale or bid). */
+/** Pages about your own account: ask to sign in first. */
 export function RequireDetails({ children }) {
-  const { user, loading } = useIdentity()
+  const { user, loading, openSignIn, openSignUp } = useIdentity()
   if (loading) return <Loading />
   if (!user) {
     return (
@@ -34,9 +35,26 @@ export function RequireDetails({ children }) {
         <p className="text-lg font-semibold mt-2">{t('details.unknownTitle')}</p>
         <p className="text-soil-700 mt-1">{t('details.unknownHint')}</p>
         <div className="flex flex-wrap justify-center gap-3 mt-4">
-          <Link to="/sell" className="btn-primary">{t('sell.cta')}</Link>
-          <Link to="/#auctions" className="btn-outline">{t('auctions.title')}</Link>
+          <button className="btn-primary" onClick={openSignIn}>{t('user.signIn')}</button>
+          <button className="btn-outline" onClick={openSignUp}>{t('auth.signUpLink')}</button>
         </div>
+      </div>
+    )
+  }
+  return children
+}
+
+/** The Admin page: admin accounts only. */
+function RequireAdmin({ children }) {
+  const { user, loading } = useIdentity()
+  if (loading) return <Loading />
+  if (!user) return <RequireDetails>{children}</RequireDetails>
+  if (!user.is_admin) {
+    return (
+      <div className="card p-8 text-center max-w-md mx-auto">
+        <p className="text-4xl" aria-hidden="true">🔒</p>
+        <p className="text-lg font-semibold mt-2">{t('admin.onlyAdmins')}</p>
+        <Link to="/" className="btn-primary mt-4">{t('common.home')}</Link>
       </div>
     )
   }
@@ -70,7 +88,19 @@ function NotFound() {
 
 export default function App() {
   const { sessionKey } = useIdentity()
+  useLanguage() // a language change re-renders every page at once
   useEffect(() => { document.title = APP_NAME }, [])
+  // Crop prices start loading as soon as the site opens (after the first page has drawn), so the
+  // Crop Price page shows them at once: the page code, today's prices for the home state and crop names.
+  useEffect(() => {
+    const start = () => {
+      loadCropPrice().catch(() => {})
+      prefetch('/api/prices').catch(() => {})
+      prefetch('/api/prices/commodities').catch(() => {})
+    }
+    const id = window.requestIdleCallback ? window.requestIdleCallback(start, { timeout: 1500 }) : setTimeout(start, 300)
+    return () => (window.cancelIdleCallback ? window.cancelIdleCallback(id) : clearTimeout(id))
+  }, [])
   return (
     <div className="min-h-screen flex flex-col">
       <ScrollToTop />
@@ -91,7 +121,7 @@ export default function App() {
           <Route path="/rewards" element={<Rewards />} />
           <Route path="/my-orders" element={<RequireDetails><MyOrders /></RequireDetails>} />
           <Route path="/chats" element={<RequireDetails><Chats /></RequireDetails>} />
-          <Route path="/admin" element={<Admin />} />
+          <Route path="/admin" element={<RequireAdmin><Admin /></RequireAdmin>} />
           <Route path="*" element={<NotFound />} />
         </Routes>
         </Suspense>
@@ -102,8 +132,7 @@ export default function App() {
           <span>{t('footer.demo')}</span>
         </div>
       </footer>
-      <DetailsModal />
-      <SignInModal />
+      <AuthModal />
       {/* outside the per-user Suspense key: keeps running while it moves between pages */}
       <VoiceAgent />
     </div>

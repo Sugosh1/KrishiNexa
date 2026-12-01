@@ -3,7 +3,7 @@ import { CropRows } from '../components/LiveAuctions.jsx'
 import { EmptyState, ErrorState, Loading, PageHeader } from '../components/ui.jsx'
 import { useIdentity } from '../context/IdentityContext.jsx'
 import { useFetch } from '../hooks/useData.js'
-import { t } from '../i18n/index.js'
+import { t, tName } from '../i18n/index.js'
 
 /** "View All": search and filters, then one row per crop (Tomato, Onion, ...) for the matching listings. */
 export default function AllAuctions() {
@@ -44,7 +44,7 @@ export default function AllAuctions() {
           <span className="label">{t('filter.quality')}</span>
           <select className="input" value={quality} onChange={(e) => setQuality(e.target.value)}>
             <option value="">{t('filter.any')}</option>
-            {config.quality_grades.map((g) => <option key={g} value={g}>{g}</option>)}
+            {config.quality_grades.map((g) => <option key={g} value={g}>{tName('grade', g)}</option>)}
           </select>
         </label>
         <label className="flex items-center gap-2 min-h-[48px] font-semibold cursor-pointer">

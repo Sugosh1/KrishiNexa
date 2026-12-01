@@ -19,6 +19,7 @@ from app.models import Listing  # noqa: E402
 from app.routers.chats import chat_limiter  # noqa: E402
 from app.routers.listings import bid_limiter  # noqa: E402
 from app.routers.shop import order_limiter  # noqa: E402
+from app.routers.users import login_limiter  # noqa: E402
 from app.routers.voice import token_limiter  # noqa: E402
 
 
@@ -30,15 +31,38 @@ def client():
 
 @pytest.fixture(autouse=True)
 def _no_rate_limit():
-    for limiter in (bid_limiter, chat_limiter, order_limiter, token_limiter):
+    for limiter in (bid_limiter, chat_limiter, order_limiter, token_limiter, login_limiter):
         limiter.reset()
 
 
+def email_for(name):
+    return "".join(ch for ch in name.lower().replace(" ", ".") if ch.isalnum() or ch == ".") + "@gmail.com"
+
+
 def new_user(c, name, phone="9000011111", location="Mandya, Karnataka"):
-    """'Your details' step. Returns the query params the site sends to act as this user."""
-    r = c.post("/api/users", json={"name": name, "phone": phone, "location": location})
+    """Sign up. Returns the query params that act as this user (?session=<token>; the site normally sends
+    the token as an Authorization header, which the tests also check)."""
+    r = c.post("/api/auth/signup", json={"name": name, "phone": phone, "location": location,
+                                         "email": email_for(name), "password": "Secret123"})
     assert r.status_code == 201, r.text
-    return {"user": name}
+    return {"session": r.json()["token"]}
+
+
+@pytest.fixture(scope="module")
+def admin(client):
+    from app.auth import hash_password
+    from app.models import User
+    db = SessionLocal()
+    db.add(User(name="Test Admin", phone="9999999999", location="Bengaluru", email="test.admin@gmail.com",
+                password_hash=hash_password("Admin1234"), is_admin=True))
+    db.commit()
+    db.close()
+    r = client.post("/api/auth/login", json={"email": "test.admin@gmail.com", "password": "Admin1234"})
+    return {"session": r.json()["token"]}
+
+
+def bid(c, lid, who, amount, qty=100):
+    return c.post(f"/api/listings/{lid}/bids", json={"amount": amount, "quantity_kg": qty}, params=who)
 
 
 def png_bytes():
@@ -62,19 +86,68 @@ def expire(listing_id):
     db.close()
 
 
+def signup(c, **over):
+    body = {"name": "Signup Person", "phone": "9000044444", "location": "Mandya", "email": "signup.person@gmail.com",
+            "password": "Secret123", **over}
+    return c.post("/api/auth/signup", json=body)
+
+
 @pytest.mark.parametrize("phone", ["12345", "12345678901", "98765abcde", "+919876543", "98765 4321", ""])
 def test_phone_must_be_exactly_10_digits(client, phone):
-    r = client.post("/api/users", json={"name": f"Someone {phone}", "phone": phone, "location": "Mandya"})
+    r = signup(client, name=f"Someone {phone}", phone=phone)
     assert r.status_code == 422 and "phone" in r.json()["detail"]["fields"]
 
 
-def test_taken_names_are_refused(client):
-    new_user(client, "Asha")
-    for same in ["Asha", "asha", " ASHA "]:
-        r = client.post("/api/users", json={"name": same, "phone": "9000022222", "location": "Hassan"})
-        assert r.status_code == 409 and "already taken" in r.json()["detail"]["fields"]["name"]
-    assert client.get("/api/users/asha").json()["name"] == "Asha"
-    assert client.get("/api/users/Nobody").status_code == 404
+@pytest.mark.parametrize("email", ["ravi@yahoo.com", "ravi@gmail.co", "ravi@gmail.com.evil.in", "ravi@googlemail.com",
+                                   "@gmail.com", "ra vi@gmail.com", "ravi..k@gmail.com", "ravi@GMAIL.com.in", ""])
+def test_only_gmail_addresses(client, email):
+    r = signup(client, email=email)
+    assert r.status_code == 422 and "email" in r.json()["detail"]["fields"]
+
+
+@pytest.mark.parametrize("password", ["short1", "lettersonly", "12345678", ""])
+def test_password_rules(client, password):
+    r = signup(client, password=password)
+    assert r.status_code == 422 and "password" in r.json()["detail"]["fields"]
+
+
+def test_signup_login_logout(client):
+    r = signup(client, name="Login Person", email="Login.Person@Gmail.com")
+    assert r.status_code == 201
+    token, me = r.json()["token"], r.json()["user"]
+    assert me["email"] == "login.person@gmail.com" and me["is_admin"] is False and "password" not in r.text
+    assert me["spam"]["as_bidder"]["rate"] is None  # nothing done yet
+    # header (normal site) and ?session= (behind proxies that drop headers) both work
+    assert client.get("/api/auth/me", headers={"Authorization": f"Bearer {token}"}).json()["name"] == "Login Person"
+    assert client.get("/api/auth/me", params={"session": token}).json()["name"] == "Login Person"
+    assert client.get("/api/auth/me").status_code == 401
+    # same email or same name again is refused
+    again = signup(client, name="login person", email="login.person@gmail.com").json()["detail"]["fields"]
+    assert "already exists" in again["email"] and "already taken" in again["name"]
+    # sign in
+    bad = client.post("/api/auth/login", json={"email": "login.person@gmail.com", "password": "Wrong123"})
+    assert bad.status_code == 401 and bad.json()["detail"]["message"] == "Wrong email or password."
+    assert client.post("/api/auth/login", json={"email": "nobody@gmail.com", "password": "Secret123"}).status_code == 401
+    assert client.post("/api/auth/login", json={"email": "x@yahoo.com", "password": "Secret123"}).status_code == 422
+    ok = client.post("/api/auth/login", json={"email": " LOGIN.person@gmail.com ", "password": "Secret123"})
+    assert ok.status_code == 200 and ok.json()["user"]["name"] == "Login Person"
+    t2 = ok.json()["token"]
+    assert client.post("/api/auth/logout", headers={"Authorization": f"Bearer {t2}"}).json()["ok"]
+    assert client.get("/api/auth/me", params={"session": t2}).status_code == 401  # signed out
+    assert client.get("/api/auth/me", params={"session": token}).status_code == 200  # other browser still in
+    # the database never holds the password or the token
+    from app.models import AuthSession, User
+    db = SessionLocal()
+    u = db.query(User).filter_by(email="login.person@gmail.com").one()
+    assert "Secret123" not in u.password_hash and u.password_hash.startswith("pbkdf2_sha256$")
+    assert all(token not in s.token_hash for s in db.query(AuthSession).all())
+    db.close()
+
+
+def test_login_rate_limit(client):
+    codes = [client.post("/api/auth/login", json={"email": "guess.me@gmail.com", "password": f"Guess{i}x"}).status_code
+             for i in range(12)]
+    assert codes[0] == 401 and 429 in codes
 
 
 def test_bidding_time_from_one_minute_to_seven_days(client):
@@ -185,11 +258,12 @@ def test_history_field_name_fallback(monkeypatch):
     assert len(rows) == 1 and calls == [["Arrival_Date", "Commodity", "State"], ["arrival_date", "commodity", "state"]]
 
 
-def test_details_required_before_selling_or_bidding(client):
-    r = client.post("/api/listings/1/bids", json={"amount": 10})
-    assert r.status_code == 401 and r.json()["detail"]["code"] == "details_required"
-    r = client.post("/api/listings/1/bids", json={"amount": 10}, params={"user": "Unknown Person"})
+def test_login_required_before_selling_or_bidding(client):
+    r = client.post("/api/listings/1/bids", json={"amount": 10, "quantity_kg": 100})
+    assert r.status_code == 401 and r.json()["detail"]["code"] == "login_required"
+    r = client.post("/api/listings/1/bids", json={"amount": 10, "quantity_kg": 100}, params={"session": "made-up"})
     assert r.status_code == 401
+    assert client.get("/api/listings/mine", params={"user": "Ramesh Gowda"}).status_code == 401  # old name trick is gone
 
 
 def test_listing_validation(client):
@@ -209,25 +283,33 @@ def test_bidding_rules_and_privacy(client):
     farmer = new_user(client, "Farmer B", "9444444444")
     b1 = new_user(client, "Bidder One", "9555555555")
     b2 = new_user(client, "Bidder Two", "9666666666")
-    lid = create_listing(client, farmer).json()["id"]
+    lid = create_listing(client, farmer).json()["id"]  # 100 kg, base ₹10 per kg
     assert client.get(f"/api/listings/{lid}", params=farmer).json()["is_owner"] is True
     assert client.get(f"/api/listings/{lid}", params=b1).json()["is_owner"] is False
 
-    assert client.post(f"/api/listings/{lid}/bids", json={"amount": 50}, params=farmer).status_code == 403
-    assert client.post(f"/api/listings/{lid}/bids", json={"amount": 9}, params=b1).status_code == 400  # < base
-    assert client.post(f"/api/listings/{lid}/bids", json={"amount": 10}, params=b1).status_code == 200
-    assert client.post(f"/api/listings/{lid}/bids", json={"amount": 10.5}, params=b2).status_code == 400  # < increment
-    r = client.post(f"/api/listings/{lid}/bids", json={"amount": 10, "seen_top": 9}, params=b2)
-    assert r.status_code == 409 and "Someone just bid higher" in r.json()["detail"]["message"]
-    assert client.post(f"/api/listings/{lid}/bids", json={"amount": 12}, params=b2).status_code == 200
-    live = client.post(f"/api/listings/{lid}/bids", json={"amount": 15}, params=b1).json()
-    # one bar per bidder, ordered by first bid; existing bar grew
+    assert bid(client, lid, farmer, 50).status_code == 403
+    assert bid(client, lid, b1, 9).status_code == 400  # < base price
+    r = bid(client, lid, b1, 10, qty=101)  # more than the farmer is selling
+    assert r.status_code == 400 and r.json()["detail"]["field"] == "quantity_kg"
+    assert bid(client, lid, b1, 10, qty=0.5).status_code == 400  # less than 1 kg
+    assert bid(client, lid, b1, 10, qty=0).status_code == 422
+    assert bid(client, lid, b1, 20, qty=40).status_code == 200  # ₹800
+    assert bid(client, lid, b2, 12, qty=100).status_code == 200  # ₹1200: lower price, bigger total -> top
+    r = bid(client, lid, b1, 19, qty=40)  # own offer must grow
+    assert r.status_code == 400 and "higher than your current total" in r.json()["detail"]["message"]
+    bid_limiter.reset()  # 5 bids per 10 s per person
+    live = bid(client, lid, b1, 15, qty=90).json()  # ₹1350 -> top again
+    # one bar per bidder, ordered by first bid; the bar shows the latest offer
     assert [b["label"] for b in live["bars"]] == ["Bidder One", "Bidder Two"]
-    assert live["bars"][0]["amount"] == 15 and live["bars"][0]["is_top"]
+    one, two = live["bars"]
+    assert (one["amount"], one["quantity_kg"], one["total"], one["is_top"], one["rank"]) == (15, 90, 1350, True, 1)
+    assert (two["total"], two["is_top"], two["rank"]) == (1200, False, 2)
+    assert live["top_offer"] == {"amount": 15, "quantity_kg": 90, "total": 1350}
     assert len(live["history"]) == 3
+    assert client.get(f"/api/listings/{lid}", params=b1).json()["my_offer"]["total"] == 1350
 
     detail = client.get(f"/api/listings/{lid}", params=b2).text
-    assert "9555555555" not in detail and "9444444444" not in detail
+    assert "9555555555" not in detail and "9444444444" not in detail and "@gmail.com" not in detail
     assert client.get(f"/api/listings/{lid}/selection", params=b2).status_code == 403
 
 
@@ -236,11 +318,11 @@ def test_close_select_decline_complete(client):
     bidders = [new_user(client, f"Buyer {i}", f"977777778{i}") for i in range(3)]
     lid = create_listing(client, farmer).json()["id"]
     for i, who in enumerate(bidders):
-        assert client.post(f"/api/listings/{lid}/bids", json={"amount": 10 + i * 2}, params=who).status_code == 200
+        assert client.post(f"/api/listings/{lid}/bids", json={"amount": 10 + i * 2, "quantity_kg": 100}, params=who).status_code == 200
 
     expire(lid)
     assert client.get(f"/api/listings/{lid}").json()["status"] == "closed"
-    assert client.post(f"/api/listings/{lid}/bids", json={"amount": 99}, params=bidders[0]).status_code == 400
+    assert client.post(f"/api/listings/{lid}/bids", json={"amount": 99, "quantity_kg": 100}, params=bidders[0]).status_code == 400
     notes = client.get("/api/notifications", params=farmer).json()
     assert notes["unread"] >= 1 and "Bidding closed" in notes["items"][0]["message"]
 
@@ -266,49 +348,56 @@ def test_close_select_decline_complete(client):
     assert [l["id"] for l in mine] == [lid]
 
 
-def test_admin_shows_user_details(client):
-    new_user(client, "Kiran Rao", "9123456780", "Hassan, Karnataka")
-    stats = client.get("/api/admin/stats").json()
+def test_admin_only_for_admins(client, admin):
+    kiran = new_user(client, "Kiran Rao", "9123456780", "Hassan, Karnataka")
+    assert client.get("/api/admin/stats").status_code == 401
+    assert client.get("/api/admin/stats", params=kiran).status_code == 403
+    assert client.get("/api/auth/me", params=admin).json()["is_admin"] is True
+    stats = client.get("/api/admin/stats", params=admin).json()
     assert stats["total_users"] >= 1 and set(stats["labels"]) == {"Farmer", "Bidder", "Both", "Registered only"}
-    users = client.get("/api/admin/users", params={"q": "kiran"}).json()
+    users = client.get("/api/admin/users", params={**admin, "q": "kiran"}).json()
     assert users[0]["name"] == "Kiran Rao" and users[0]["phone"] == "9123456780" and users[0]["location"] == "Hassan, Karnataka"
-    bidders = client.get("/api/admin/users", params={"label": "Bidder"}).json()
-    assert bidders and all(u["label"] == "Bidder" for u in bidders)
-    assert client.get("/api/admin/listings").status_code == 200
+    assert users[0]["email"] == "kiran.rao@gmail.com" and "password" not in str(users)
+    bidders = client.get("/api/admin/users", params={**admin, "label": "Bidder"}).json()
+    assert all(u["label"] == "Bidder" for u in bidders)
+    assert client.get("/api/admin/listings", params=admin).status_code == 200
 
 
-def test_outbid_notification(client):
+def test_outbid_notification_by_total(client):
     farmer = new_user(client, "Farmer O", "9202020201")
     a = new_user(client, "Outbid A", "9202020202")
     b = new_user(client, "Outbid B", "9202020203")
+    c = new_user(client, "Outbid C", "9202020204")
     lid = create_listing(client, farmer).json()["id"]
     note = lambda who: [n for n in client.get("/api/notifications", params=who).json()["items"] if n["type"] == "outbid"]  # noqa: E731
-    client.post(f"/api/listings/{lid}/bids", json={"amount": 10}, params=a)
-    client.post(f"/api/listings/{lid}/bids", json={"amount": 11}, params=a)  # raising your own bid: no notice
+    bid(client, lid, a, 20, qty=50)   # ₹1000
+    bid(client, lid, a, 21, qty=50)   # raising your own bid: no notice
     assert note(a) == []
-    client.post(f"/api/listings/{lid}/bids", json={"amount": 13}, params=b)
+    bid(client, lid, c, 30, qty=20)   # ₹600: higher price per kg but lower total, A is still top
+    assert note(a) == []
+    bid(client, lid, b, 12, qty=100)  # ₹1200 -> B is top
     msgs = note(a)
-    assert len(msgs) == 1 and "no longer the top bidder" in msgs[0]["message"] and "₹13" in msgs[0]["message"]
-    assert msgs[0]["listing_id"] == lid and note(b) == [] and note(farmer) == []
-    client.post(f"/api/listings/{lid}/bids", json={"amount": 15}, params=a)
+    assert len(msgs) == 1 and "no longer the top bidder" in msgs[0]["message"] and "₹1,200.00" in msgs[0]["message"]
+    assert msgs[0]["listing_id"] == lid and note(b) == [] and note(c) == [] and note(farmer) == []
+    bid(client, lid, a, 25, qty=60)   # ₹1500
     assert len(note(b)) == 1 and len(note(a)) == 1
 
 
 def _sold_listing(client, farmer, buyer):
     lid = create_listing(client, farmer).json()["id"]
-    client.post(f"/api/listings/{lid}/bids", json={"amount": 12}, params=buyer)
+    client.post(f"/api/listings/{lid}/bids", json={"amount": 12, "quantity_kg": 100}, params=buyer)
     expire(lid)
     buyer_id = client.get(f"/api/listings/{lid}/selection", params=farmer).json()["candidates"][0]["bidder_id"]
     client.post(f"/api/listings/{lid}/selection", json={"primary_bidder_id": buyer_id}, params=farmer)
     return lid, buyer_id
 
 
-def _add_product(client, **over):
+def _add_product(client, admin, **over):
     form = {"name": "Tomato Seeds 10 g", "category": "seeds", "brand": "GreenGrow", "price": "250", "stock": "3", **over}
-    return client.post("/api/admin/products", data=form, files={"photo": ("p.png", png_bytes(), "image/png")})
+    return client.post("/api/admin/products", data=form, files={"photo": ("p.png", png_bytes(), "image/png")}, params=admin)
 
 
-def test_coupon_for_completed_sale_and_buy_now(client):
+def test_coupon_for_completed_sale_and_buy_now(client, admin):
     farmer = new_user(client, "Coupon Farmer", "9303030301")
     buyer = new_user(client, "Coupon Buyer", "9303030302")
     assert client.get("/api/rewards", params=farmer).json()["available"] == 0
@@ -323,7 +412,7 @@ def test_coupon_for_completed_sale_and_buy_now(client):
     assert any(n["type"] == "reward" for n in client.get("/api/notifications", params=farmer).json()["items"])
     assert client.get("/api/rewards", params=buyer).json()["available"] == 0  # only the farmer is rewarded
 
-    pid = _add_product(client).json()["id"]
+    pid = _add_product(client, admin).json()["id"]
     listed = client.get("/api/shop/products", params={"category": "seeds"}).json()["products"]
     assert any(p["id"] == pid and p["stock"] == 3 for p in listed)
     assert client.post("/api/shop/orders", json={"product_id": pid, "quantity": 1, "address": "Mandya"}).status_code == 401
@@ -348,28 +437,28 @@ def test_coupon_for_completed_sale_and_buy_now(client):
     assert [x["id"] for x in client.get("/api/shop/orders/mine", params=farmer).json()] == [o["id"]]
 
     # admin sees the order with the buyer's phone; cancelling gives back stock and coupon
-    orders = client.get("/api/admin/orders").json()
+    orders = client.get("/api/admin/orders", params=admin).json()
     mine = next(x for x in orders if x["id"] == o["id"])
     assert mine["buyer"]["phone"] == "9303030301" and mine["address"] == "Mandya, Karnataka"
-    assert client.post(f"/api/admin/orders/{o['id']}/status", json={"status": "cancelled"}).json()["status"] == "cancelled"
-    assert client.post(f"/api/admin/orders/{o['id']}/status", json={"status": "delivered"}).status_code == 400
+    assert client.post(f"/api/admin/orders/{o['id']}/status", json={"status": "cancelled"}, params=admin).json()["status"] == "cancelled"
+    assert client.post(f"/api/admin/orders/{o['id']}/status", json={"status": "delivered"}, params=admin).status_code == 400
     assert next(p for p in client.get("/api/shop/products").json()["products"] if p["id"] == pid)["stock"] == 2
     assert client.get("/api/rewards", params=farmer).json()["available"] == 1
 
 
-def test_admin_products_add_edit_remove(client):
-    r = _add_product(client, name="", category="toys", price="-5", stock="many")
+def test_admin_products_add_edit_remove(client, admin):
+    r = _add_product(client, admin, name="", category="toys", price="-5", stock="many")
     assert r.status_code == 422 and set(r.json()["detail"]["fields"]) == {"name", "category", "price", "stock"}
-    r = client.post("/api/admin/products", data={"name": "Urea", "category": "fertilizers", "brand": "IFFCO", "price": "266", "stock": "10"})
+    r = client.post("/api/admin/products", data={"name": "Urea", "category": "fertilizers", "brand": "IFFCO", "price": "266", "stock": "10"}, params=admin)
     assert r.status_code == 422 and "photo" in r.json()["detail"]["fields"]
-    p = _add_product(client, name="<b>Urea</b> 45 kg", category="fertilizers", brand="IFFCO", price="266.5", stock="10").json()
+    p = _add_product(client, admin, name="<b>Urea</b> 45 kg", category="fertilizers", brand="IFFCO", price="266.5", stock="10").json()
     assert p["name"] == "Urea 45 kg" and p["price"] == 266.5 and p["photo_url"].startswith("/uploads/products/")
-    e = client.post(f"/api/admin/products/{p['id']}", data={"name": "Urea 45 kg", "category": "fertilizers", "brand": "IFFCO", "price": "270", "stock": "8"}).json()
+    e = client.post(f"/api/admin/products/{p['id']}", data={"name": "Urea 45 kg", "category": "fertilizers", "brand": "IFFCO", "price": "270", "stock": "8"}, params=admin).json()
     assert e["price"] == 270 and e["stock"] == 8 and e["photo_url"] == p["photo_url"]
-    assert client.delete(f"/api/admin/products/{p['id']}").json()["ok"]
+    assert client.delete(f"/api/admin/products/{p['id']}", params=admin).json()["ok"]
     assert all(x["id"] != p["id"] for x in client.get("/api/shop/products").json()["products"])
     assert client.get("/api/shop/products", params={"q": "urea"}).json()["products"] == []
-    assert client.get("/api/admin/stats").json()["products"] >= 1
+    assert client.get("/api/admin/stats", params=admin).json()["products"] >= 1
 
 
 def test_chat_only_farmer_and_chosen_buyer(client):
@@ -377,8 +466,8 @@ def test_chat_only_farmer_and_chosen_buyer(client):
     buyer = new_user(client, "Chat Buyer", "9404040402")
     backup = new_user(client, "Chat Backup", "9404040403")
     lid = create_listing(client, farmer).json()["id"]
-    client.post(f"/api/listings/{lid}/bids", json={"amount": 12}, params=backup)
-    client.post(f"/api/listings/{lid}/bids", json={"amount": 14}, params=buyer)
+    client.post(f"/api/listings/{lid}/bids", json={"amount": 12, "quantity_kg": 100}, params=backup)
+    client.post(f"/api/listings/{lid}/bids", json={"amount": 14, "quantity_kg": 100}, params=buyer)
     expire(lid)
     cands = client.get(f"/api/listings/{lid}/selection", params=farmer).json()["candidates"]
     buyer_id, backup_id = cands[0]["bidder_id"], cands[1]["bidder_id"]
@@ -469,5 +558,156 @@ def test_bid_rate_limit(client):
     farmer = new_user(client, "Farmer R", "9101010101")
     b = new_user(client, "Spammer", "9101010102")
     lid = create_listing(client, farmer).json()["id"]
-    codes = [client.post(f"/api/listings/{lid}/bids", json={"amount": 10 + i}, params=b).status_code for i in range(8)]
+    codes = [client.post(f"/api/listings/{lid}/bids", json={"amount": 10 + i, "quantity_kg": 100}, params=b).status_code for i in range(8)]
     assert 429 in codes
+
+
+def test_withdraw_bid_and_bidder_spam_rate(client):
+    farmer = new_user(client, "Spam Farmer", "9606060601")
+    a = new_user(client, "Spam A", "9606060602")
+    b = new_user(client, "Spam B", "9606060603")
+    l1 = create_listing(client, farmer).json()["id"]
+    l2 = create_listing(client, farmer).json()["id"]
+    bid(client, l1, a, 15)
+    bid(client, l1, b, 12)
+    bid(client, l2, a, 11)
+    assert client.post(f"/api/listings/{l1}/bids/withdraw", params=farmer).status_code == 403  # not your bid
+    r = client.post(f"/api/listings/{l1}/bids/withdraw", params=a)
+    assert r.status_code == 200 and [x["label"] for x in r.json()["bars"]] == ["Spam B"] and r.json()["bars"][0]["is_top"]
+    assert any(n["type"] == "top_again" for n in client.get("/api/notifications", params=b).json()["items"])
+    assert client.post(f"/api/listings/{l1}/bids/withdraw", params=a).status_code == 400  # nothing left to withdraw
+    r = bid(client, l1, a, 50)
+    assert r.status_code == 400 and "withdrew" in r.json()["detail"]
+    assert client.get(f"/api/listings/{l1}", params=a).json()["my_offer"]["withdrawn"] is True
+    assert {x["id"]: x["my_status"] for x in client.get("/api/bids/mine", params=a).json()}[l1] == "withdrawn"
+    me = client.get("/api/auth/me", params=a).json()["spam"]["as_bidder"]
+    assert me == {"cancelled": 1, "total": 2, "rate": 50.0}  # withdrew from 1 of the 2 auctions bid in
+    # the farmer (and only the farmer) sees every bidder's spam rate
+    rates = client.get(f"/api/listings/{l1}/bidder-spam", params=farmer).json()
+    assert rates[str(client.get("/api/auth/me", params=a).json()["id"])]["rate"] == 50.0
+    assert client.get(f"/api/listings/{l1}/bidder-spam", params=b).status_code == 403
+    assert "spam" not in str(client.get(f"/api/listings/{l1}", params=b).json()["live"])  # not in the public graph
+    expire(l2)
+    assert client.post(f"/api/listings/{l2}/bids/withdraw", params=a).status_code == 400  # only while bidding is open
+
+
+def test_farmer_cancel_and_farmer_spam_rate(client):
+    farmer = new_user(client, "Cancel Farmer", "9707070701")
+    buyer = new_user(client, "Cancel Buyer", "9707070702")
+    keep = create_listing(client, farmer).json()["id"]
+    gone = create_listing(client, farmer).json()["id"]
+    bid(client, gone, buyer, 12)
+    assert client.post(f"/api/listings/{gone}/cancel", params=buyer).status_code == 403
+    r = client.post(f"/api/listings/{gone}/cancel", params=farmer)
+    assert r.status_code == 200 and r.json()["status"] == "cancelled"
+    assert "cancelled the listing" in client.get("/api/notifications", params=buyer).json()["items"][0]["message"]
+    assert {x["id"]: x["my_status"] for x in client.get("/api/bids/mine", params=buyer).json()}[gone] == "cancelled"
+    assert bid(client, gone, buyer, 20).status_code == 400
+    assert client.post(f"/api/listings/{gone}/cancel", params=farmer).status_code == 400  # already cancelled
+    # bidders see the farmer's spam rate on every card
+    cardrow = next(x for x in client.get("/api/listings").json() if x["id"] == keep)
+    assert cardrow["farmer_spam"] == {"cancelled": 1, "total": 2, "rate": 50.0}
+    # closing a listing that ended with no bids does not count
+    empty = create_listing(client, farmer).json()["id"]
+    expire(empty)
+    client.post(f"/api/listings/{empty}/cancel", params=farmer)
+    assert client.get("/api/auth/me", params=farmer).json()["spam"]["as_farmer"] == {"cancelled": 1, "total": 3, "rate": 33.3}
+    # after a buyer is chosen it can no longer be cancelled
+    lid, _ = _sold_listing(client, farmer, buyer)
+    assert client.post(f"/api/listings/{lid}/cancel", params=farmer).status_code == 400
+
+
+def test_partial_sale_relists_the_rest(client):
+    farmer = new_user(client, "Part Farmer", "9808080801")
+    small = new_user(client, "Small Buyer", "9808080802")
+    other = new_user(client, "Other Buyer", "9808080803")
+    lid = create_listing(client, farmer, quantity_kg="1000").json()["id"]
+    bid(client, lid, small, 20, qty=300)  # ₹6000 -> top
+    bid(client, lid, other, 10, qty=500)  # ₹5000
+    expire(lid)
+    cands = client.get(f"/api/listings/{lid}/selection", params=farmer).json()["candidates"]
+    assert [(c["quantity_kg"], c["total"]) for c in cands] == [(300, 6000), (500, 5000)]
+    assert all(c["spam"]["rate"] == 0.0 for c in cands)
+    client.post(f"/api/listings/{lid}/selection", json={"primary_bidder_id": cands[0]["bidder_id"]}, params=farmer)
+    r = client.post(f"/api/listings/{lid}/selection/complete", params=farmer).json()
+    rest_id = r["remainder_id"]
+    assert rest_id and r["selection"]["primary"]["total"] == 6000
+    rest = client.get(f"/api/listings/{rest_id}").json()
+    assert (rest["status"], rest["quantity_kg"], rest["parent_id"], rest["bidder_count"]) == ("active", 700, lid, 0)
+    sold = client.get(f"/api/listings/{lid}").json()
+    assert sold["status"] == "sold" and sold["sold_kg"] == 300 and sold["remainder_id"] == rest_id
+    assert any(n["type"] == "remainder" and n["listing_id"] == rest_id
+               for n in client.get("/api/notifications", params=other).json()["items"])
+    assert not any(n["type"] == "remainder" for n in client.get("/api/notifications", params=small).json()["items"])
+    assert bid(client, rest_id, other, 10, qty=700).status_code == 200  # anyone can bid on the rest
+    assert bid(client, rest_id, other, 10, qty=701).status_code == 400
+    # buying everything leaves nothing to relist
+    lid2 = create_listing(client, farmer).json()["id"]
+    bid(client, lid2, small, 12, qty=100)
+    expire(lid2)
+    client.post(f"/api/listings/{lid2}/selection", json={"primary_bidder_id": cands[0]["bidder_id"]}, params=farmer)
+    assert client.post(f"/api/listings/{lid2}/selection/complete", params=farmer).json()["remainder_id"] is None
+
+
+def test_invoice_pdf_for_farmer_and_buyer_only(client):
+    farmer = new_user(client, "Invoice Farmer", "9909090901", "Gokak, Belagavi, Karnataka")
+    buyer = new_user(client, "Invoice Buyer", "9909090902", "Bowenpally, Hyderabad, Telangana")
+    stranger = new_user(client, "Invoice Stranger", "9909090903")
+    lid, _ = _sold_listing(client, farmer, buyer)
+    assert client.get(f"/api/listings/{lid}/invoice", params=farmer).status_code == 404  # not completed yet
+    assert client.get(f"/api/listings/{lid}", params=buyer).json()["can_invoice"] is False
+    client.post(f"/api/listings/{lid}/selection/complete", params=farmer)
+    assert client.get(f"/api/listings/{lid}", params=buyer).json()["can_invoice"] is True
+    assert client.get(f"/api/listings/{lid}", params=stranger).json()["can_invoice"] is False
+    assert next(x for x in client.get("/api/bids/mine", params=buyer).json() if x["id"] == lid)["can_invoice"]
+    for who in (farmer, buyer):
+        r = client.get(f"/api/listings/{lid}/invoice", params=who)
+        assert r.status_code == 200 and r.headers["content-type"] == "application/pdf" and r.content[:5] == b"%PDF-"
+        assert "attachment" in r.headers["content-disposition"] and "KN-INV-" in r.headers["content-disposition"]
+    assert client.get(f"/api/listings/{lid}/invoice", params=stranger).status_code == 403
+    assert client.get(f"/api/listings/{lid}/invoice").status_code == 401
+
+
+def test_invoice_contents():
+    from pypdf import PdfReader
+    from app.services.invoice import amount_in_words, build_invoice
+    from app.models import Listing, Selection, User
+    farmer = User(name="ರಮೇಶ್ Gowda", phone="9000000001", location="Mandya, Karnataka", email="r@gmail.com")
+    buyer = User(name="Anil Sharma", phone="9000000004", location="Bengaluru", email="a@gmail.com")
+    listing = Listing(id=7, crop_name="Tomato", quality_grade="High Quality", location="Mandya, Karnataka")
+    listing.farmer = farmer
+    sale = Selection(id=3, price_per_kg=19.5, quantity_kg=1200, created_at=datetime(2026, 12, 1, 4, 30),
+                     completed_at=datetime(2026, 12, 1, 4, 30))
+    sale.bidder = buyer
+    text = PdfReader(io.BytesIO(build_invoice(listing, sale))).pages[0].extract_text()
+    for want in ["INVOICE", "KN-INV-2026-00003", "SELLER (FARMER)", "BUYER (BIDDER)", "Anil Sharma", "9000000004",
+                 "a@gmail.com", "Tomato (High Quality)", "1200 kg", "₹19.50 / kg", "₹23,400.00",
+                 "Twenty Three Thousand Four Hundred Rupees Only", "01 Dec 2026, 10:00 AM IST"]:
+        assert want in text, want
+    assert amount_in_words(10_00_00_000) == "Ten Crore Rupees Only"
+    assert amount_in_words(1.05) == "One Rupees and Five Paise Only"
+
+
+def test_suggested_base_price_is_state_average(client, monkeypatch):
+    from app import config
+    from app.services import mandi
+    records = [mandi._norm(r) for r in [
+        _rec("Karnataka", "Kolar", "Kolar", "Tomato", 1400),
+        _rec("Karnataka", "Bangalore", "Binny Mill", "Tomato", 1800),
+        _rec("Maharashtra", "Nashik", "Lasalgaon", "Tomato", 3000),
+        _rec("Karnataka", "Hassan", "Hassan", "Soyabean", 4400),
+    ]]
+    monkeypatch.setattr(config, "DATA_GOV_API_KEY", "test-key")
+    monkeypatch.setattr(mandi, "_live_current_all", lambda: records)
+    mandi.clear_cache()
+    s = client.get("/api/prices/suggest", params={"crop": "Tomato", "location": "Gokak, Belagavi, Karnataka"}).json()
+    assert (s["source"], s["state"], s["scope"], s["price_per_kg"], s["markets"]) == ("live", "Karnataka", "state", 16.0, 2)
+    assert (s["min_per_kg"], s["max_per_kg"]) == (14.0, 18.0)
+    s = client.get("/api/prices/suggest", params={"crop": "Tomato", "location": "Nashik, maharashtra"}).json()
+    assert (s["state"], s["price_per_kg"]) == ("Maharashtra", 30.0)
+    s = client.get("/api/prices/suggest", params={"crop": "Soybean", "location": "Hassan, Karnataka"}).json()
+    assert s["price_per_kg"] == 44.0  # sell-form name mapped to the Agmarknet name
+    s = client.get("/api/prices/suggest", params={"crop": "Tomato", "location": "Kochi, Kerala"}).json()
+    assert (s["scope"], s["price_per_kg"]) == ("india", 20.67)  # no Kerala mandi today -> India average
+    assert client.get("/api/prices/suggest", params={"crop": "Wheat", "location": "Mandya"}).json()["available"] is False
+    mandi.clear_cache()

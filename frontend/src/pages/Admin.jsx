@@ -5,7 +5,7 @@ import { EmptyState, ErrorState, Field, Loading, Modal, Notice, PageHeader, Spin
 import { ALLOWED_IMAGE_TYPES } from '../config.js'
 import { useIdentity } from '../context/IdentityContext.jsx'
 import { useFetch } from '../hooks/useData.js'
-import { t } from '../i18n/index.js'
+import { t, tName } from '../i18n/index.js'
 import { dateOnly, dateTime, kg, perKg, rupees } from '../lib/format.js'
 import { orderStatus } from './MyOrders.jsx'
 
@@ -91,7 +91,7 @@ function TopList({ title, rows, unit }) {
         <ol className="space-y-2">
           {rows.map((r, i) => (
             <li key={r.crop}>
-              <div className="flex justify-between text-sm"><span>{i + 1}. {r.crop}</span><b>{r.count} {unit}</b></div>
+              <div className="flex justify-between text-sm"><span>{i + 1}. {tName('crop', r.crop)}</span><b>{r.count} {unit}</b></div>
               <div className="h-2 rounded bg-soil-100"><div className="h-2 rounded bg-leaf-500" style={{ width: `${(r.count / max) * 100}%` }} /></div>
             </li>
           ))}
@@ -123,15 +123,18 @@ function UsersTable() {
         </label>
       </div>
       {loading ? <Loading /> : error ? <ErrorState error={error} onRetry={reload} /> : !data.length ? <EmptyState icon="👥" title={t('admin.noUsers')} /> : (
-        <Table head={[t('profile.name'), t('profile.phone'), t('profile.location'), t('admin.label'), t('admin.listingsCol'), t('admin.bidsCol'), t('admin.joined')]}>
+        <Table head={[t('profile.name'), t('auth.email'), t('profile.phone'), t('profile.location'), t('admin.label'), t('admin.listingsCol'), t('admin.bidsCol'), t('admin.spamBidder'), t('admin.spamFarmer'), t('admin.joined')]}>
           {data.map((u) => (
             <tr key={u.id}>
-              <td className="font-semibold">{u.name}</td>
+              <td className="font-semibold">{u.name} {u.is_admin && <span className="chip bg-harvest-400 text-soil-900 ml-1">{t('nav.admin')}</span>}</td>
+              <td className="whitespace-nowrap">{u.email}</td>
               <td className="whitespace-nowrap">{u.phone}</td>
               <td className="min-w-[12rem]">{u.location}</td>
               <td><span className="chip bg-leaf-100 text-leaf-800 whitespace-nowrap">{t(`label.${u.label}`)}</span></td>
               <td className="text-center">{u.listings}</td>
               <td className="text-center">{u.bids}</td>
+              <td className="text-center whitespace-nowrap">{u.spam_bidder != null ? `${u.spam_bidder}%` : '—'}</td>
+              <td className="text-center whitespace-nowrap">{u.spam_farmer != null ? `${u.spam_farmer}%` : '—'}</td>
               <td className="whitespace-nowrap">{dateOnly(u.joined)}</td>
             </tr>
           ))}
@@ -147,14 +150,14 @@ function ListingsTable() {
   if (error) return <ErrorState error={error} onRetry={reload} />
   if (!data.length) return <EmptyState title={t('admin.noListings')} />
   return (
-    <Table head={[t('sellForm.crop'), t('admin.seller'), t('card.qty'), t('card.base'), t('card.top'), t('admin.status'), t('admin.closing')]}>
+    <Table head={[t('sellForm.crop'), t('admin.seller'), t('card.qty'), t('card.base'), t('card.topOffer'), t('admin.status'), t('admin.closing')]}>
       {data.map((l) => (
         <tr key={l.id}>
           <td className="font-semibold"><Link className="underline text-leaf-800" to={`/listings/${l.id}`}>{l.crop_name}</Link></td>
           <td>{l.farmer_name}</td>
           <td className="whitespace-nowrap">{kg(l.quantity_kg)}</td>
           <td className="whitespace-nowrap">{perKg(l.base_price)}</td>
-          <td className="whitespace-nowrap">{l.top_bid != null ? perKg(l.top_bid) : '—'}</td>
+          <td className="whitespace-nowrap">{l.top_offer ? `${rupees(l.top_offer.total)} (${perKg(l.top_offer.amount)} × ${kg(l.top_offer.quantity_kg)})` : '—'}</td>
           <td><StatusPill status={l.status} /></td>
           <td className="whitespace-nowrap">{dateTime(l.closes_at)}</td>
         </tr>

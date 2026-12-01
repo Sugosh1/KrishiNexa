@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react'
-import { t } from '../i18n/index.js'
+import { t, tName } from '../i18n/index.js'
 
 export function Spinner({ className = 'h-6 w-6' }) {
   return (
@@ -42,7 +42,7 @@ export function QualityBadge({ grade }) {
   const high = grade === 'High Quality'
   return (
     <span className={`chip ${high ? 'bg-harvest-400 text-soil-900' : 'bg-soil-100 text-soil-800'}`}>
-      {high ? '★ ' : ''}{grade}
+      {high ? '★ ' : ''}{tName('grade', grade)}
     </span>
   )
 }
@@ -52,6 +52,7 @@ const STATUS_STYLE = {
   sold: 'bg-leaf-700 text-white', cancelled: 'bg-gray-200 text-gray-700',
   leading: 'bg-leaf-600 text-white', outbid: 'bg-red-100 text-red-800', won: 'bg-leaf-700 text-white',
   backup: 'bg-harvest-400 text-soil-900', lost: 'bg-gray-200 text-gray-700', awaiting: 'bg-soil-200 text-soil-800',
+  withdrawn: 'bg-gray-200 text-gray-700',
   placed: 'bg-harvest-400 text-soil-900', delivered: 'bg-leaf-700 text-white', order_cancelled: 'bg-gray-200 text-gray-700',
   available: 'bg-leaf-600 text-white', used: 'bg-gray-200 text-gray-700',
 }

@@ -1,6 +1,9 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import CropCard from '../components/CropCard.jsx'
+import InvoiceButton from '../components/InvoiceButton.jsx'
+import { SpamChip } from '../components/BidGraph.jsx'
+import { useIdentity } from '../context/IdentityContext.jsx'
 import { EmptyState, ErrorState, Loading, Notice, PageHeader } from '../components/ui.jsx'
 import { useFetch } from '../hooks/useData.js'
 import { t } from '../i18n/index.js'
@@ -14,6 +17,7 @@ const TABS = [
 ]
 
 export default function MyListings() {
+  const { user } = useIdentity()
   const { data, loading, error, reload } = useFetch('/api/listings/mine')
   const [tab, setTab] = useState('all')
 
@@ -25,6 +29,7 @@ export default function MyListings() {
   return (
     <div>
       <PageHeader title={t('user.myListings')}>
+        {user?.spam && <span className="text-sm">{t('spam.yoursFarmer')} <SpamChip spam={user.spam.as_farmer} /></span>}
         <Link to="/sell" className="btn-primary">+ {t('sell.cta')}</Link>
       </PageHeader>
       {loading ? <Loading /> : error ? <ErrorState error={error} onRetry={reload} /> : !list.length ? (
@@ -47,8 +52,12 @@ export default function MyListings() {
           {!shown.length ? <EmptyState title={t('myListings.emptyTab')} /> : (
             <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
               {shown.map((l) => (
-                <CropCard key={l.id} listing={l} className="w-full"
-                  extra={l.status === 'closed' ? <span className="chip bg-red-600 text-white">{l.bidder_count ? t('myListings.choose') : t('select.noBids')}</span> : null} />
+                <div key={l.id} className="space-y-1.5">
+                  <CropCard listing={l} className="w-full"
+                    extra={l.status === 'closed' ? <span className="chip bg-red-600 text-white">{l.bidder_count ? t('myListings.choose') : t('select.noBids')}</span>
+                      : l.parent_id ? <span className="chip bg-leaf-100 text-leaf-800">🔁 {t('myListings.rest')}</span> : null} />
+                  {l.status === 'sold' && <InvoiceButton listingId={l.id} className="btn-outline btn-sm w-full" />}
+                </div>
               ))}
             </div>
           )}

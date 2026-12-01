@@ -14,7 +14,10 @@ from ..database import SessionLocal, get_db
 from ..models import Bid, Listing, Selection, User, utcnow
 from ..ratelimit import RateLimiter
 from ..realtime import rooms
-from ..services.listings import card, close_expired, current_selection, live_payload, notify
+from ..services.listings import (
+    card, cards, close_expired, current_selection, deal, kg, leader_id, live_payload, notify, offers,
+)
+from ..services.spam import bidder_rates
 from ..storage import get_storage, read_validated_image
 from ..utils import clean_text, iso, money, to_naive_utc
 
@@ -48,7 +51,7 @@ def get_listing_or_404(db: DBSession, listing_id: int) -> Listing:
 def needs_reminder(listing: Listing) -> bool:
     return (
         listing.status == "closed"
-        and bool(listing.bids)
+        and bool(offers(listing))
         and not current_selection(listing)
         and utcnow() - listing.closes_at >= timedelta(hours=config.SELECTION_REMINDER_HOURS)
     )
@@ -62,12 +65,14 @@ def public_config():
         "quality_grades": config.QUALITY_GRADES,
         "min_auction_minutes": config.MIN_AUCTION_MINUTES,
         "max_auction_days": config.MAX_AUCTION_DAYS,
-        "min_bid_increment": config.MIN_BID_INCREMENT,
+        "min_bid_quantity_kg": config.MIN_BID_QUANTITY_KG,
         "max_upload_mb": config.MAX_UPLOAD_MB,
         "reward_percent": config.REWARD_PERCENT,
         "product_categories": config.PRODUCT_CATEGORIES,
         "max_order_quantity": config.MAX_ORDER_QUANTITY,
         "chat_message_max": config.CHAT_MESSAGE_MAX,
+        "password_min_length": config.PASSWORD_MIN_LENGTH,
+        "session_in_url": config.SESSION_IN_URL,
     }
 
 
@@ -86,7 +91,8 @@ def list_listings(
     db: DBSession = Depends(get_db),
 ):
     close_expired(db)
-    stmt = select(Listing).options(selectinload(Listing.farmer), selectinload(Listing.bids))
+    stmt = select(Listing).options(selectinload(Listing.farmer), selectinload(Listing.bids).selectinload(Bid.bidder),
+                                   selectinload(Listing.selections))
     if status != "all":
         stmt = stmt.where(Listing.status == status)
     if q:
@@ -101,7 +107,7 @@ def list_listings(
         stmt = stmt.where(Listing.closes_at <= utcnow() + timedelta(hours=24))
     order = {"ending": Listing.closes_at.asc(), "newest": Listing.created_at.desc(), "price": Listing.base_price.asc()}[sort]
     rows = db.scalars(stmt.order_by(order).limit(limit)).all()
-    return [card(l) for l in rows]
+    return cards(db, rows)
 
 
 @router.get("/listings/mine")
@@ -110,7 +116,11 @@ def my_listings(user: User = Depends(get_current_user), db: DBSession = Depends(
     rows = db.scalars(
         select(Listing).where(Listing.farmer_id == user.id).options(*_load_opts()).order_by(Listing.created_at.desc())
     ).all()
-    return [{**card(l), "needs_reminder": needs_reminder(l)} for l in rows]
+    return [{**c, "needs_reminder": needs_reminder(l)} for l, c in zip(rows, cards(db, rows))]
+
+
+def _remainder_id(db: DBSession, listing: Listing) -> int | None:
+    return db.scalar(select(Listing.id).where(Listing.parent_id == listing.id).limit(1))
 
 
 @router.get("/listings/{listing_id}")
@@ -120,13 +130,34 @@ def get_listing(listing_id: int, user: User | None = Depends(get_optional_user),
     is_owner = bool(user and user.id == listing.farmer_id)
     # The chosen buyer can chat with the farmer about the deal.
     mine = next((s for s in listing.selections if user and s.rank == "primary" and s.bidder_id == user.id), None)
+    sale = deal(listing)
+    my_offer = None
+    if user and not is_owner:
+        my_bids = [b for b in listing.bids if b.bidder_id == user.id]
+        if my_bids:
+            last = max(my_bids, key=lambda b: (b.created_at, b.id))
+            my_offer = {"amount": money(last.amount), "quantity_kg": last.quantity_kg, "total": money(last.total),
+                        "withdrawn": any(b.withdrawn for b in my_bids)}
     return {
         **card(listing),
         "live": live_payload(listing),
         "is_owner": is_owner,
         "needs_reminder": needs_reminder(listing) if is_owner else False,
         "my_chat": {"buyer_id": user.id, "open": mine.status in ("selected", "completed")} if mine else None,
+        "my_offer": my_offer,
+        "can_invoice": bool(sale and user and user.id in (listing.farmer_id, sale.bidder_id)),
+        "remainder_id": _remainder_id(db, listing) if listing.status == "sold" else None,
     }
+
+
+@router.get("/listings/{listing_id}/bidder-spam")
+def bidder_spam(listing_id: int, user: User = Depends(get_current_user), db: DBSession = Depends(get_db)):
+    """Spam rate of every bidder on this listing. Only the farmer who listed it can see these."""
+    listing = get_listing_or_404(db, listing_id)
+    if listing.farmer_id != user.id:
+        raise HTTPException(status_code=403, detail="Only the seller can see bidders' spam rates.")
+    rates = bidder_rates(db, {b.bidder_id for b in listing.bids})
+    return {str(uid): r for uid, r in rates.items()}
 
 
 def _parse_closes_at(raw: str) -> datetime:
@@ -182,6 +213,8 @@ async def create_listing(
         return v
 
     qty = positive("quantity_kg", quantity_kg, "quantity")
+    if qty is not None and qty < config.MIN_BID_QUANTITY_KG:
+        errors["quantity_kg"] = f"Quantity must be at least {config.MIN_BID_QUANTITY_KG:g} kg."
     price = positive("base_price", base_price, "base price")
 
     loc = clean_text(location, 160)
@@ -233,32 +266,52 @@ async def create_listing(
     )
     db.add(listing)
     # Relisting replaces a closed listing that got no bids.
-    if source and source.status == "closed" and not source.bids:
-        source.status = "cancelled"
+    if source and source.status == "closed" and not offers(source):
+        source.status, source.cancel_reason = "cancelled", "relisted"
     db.commit()
     return {"id": listing.id}
 
 
 @router.post("/listings/{listing_id}/cancel")
 def cancel_listing(listing_id: int, user: User = Depends(get_current_user), db: DBSession = Depends(get_db)):
-    """'Close' option for a listing that ended with no bids."""
+    """The farmer cancels a listing before a buyer is chosen. This counts towards the farmer's spam rate,
+    except closing a listing that ended with no bids."""
     close_expired(db)
-    listing = get_listing_or_404(db, listing_id)
-    if listing.farmer_id != user.id:
-        raise HTTPException(status_code=403, detail="Only the seller can do this.")
-    if listing.status != "closed" or listing.bids:
-        raise HTTPException(status_code=400, detail="Only a closed listing with no bids can be closed this way.")
-    listing.status = "cancelled"
-    db.commit()
-    rooms.broadcast_threadsafe(listing.id, live_payload(listing))
+    with _lock_for(listing_id):
+        db.expire_all()
+        listing = get_listing_or_404(db, listing_id)
+        if listing.farmer_id != user.id:
+            raise HTTPException(status_code=403, detail="Only the seller can do this.")
+        if listing.status not in ("active", "closed") or current_selection(listing):
+            raise HTTPException(status_code=400, detail="This listing can no longer be cancelled.")
+        bidders = offers(listing)
+        listing.cancel_reason = "no_bids" if listing.status == "closed" and not bidders else "farmer"
+        listing.status = "cancelled"
+        for uid in bidders:
+            notify(db, uid, f"{listing.farmer.name} cancelled the listing for {listing.crop_name}.", "cancelled", listing.id)
+        db.commit()
+        db.refresh(listing)
+        payload = live_payload(listing)
+    rooms.broadcast_threadsafe(listing.id, payload)
     return card(listing)
 
 
 # ---------- Bids ----------
 
 class BidIn(BaseModel):
-    amount: float = Field(gt=0, lt=10_000_000, allow_inf_nan=False)
-    seen_top: float | None = Field(default=None, allow_inf_nan=False)  # top bid the client was looking at
+    amount: float = Field(gt=0, lt=10_000_000, allow_inf_nan=False)  # ₹ per kg
+    quantity_kg: float = Field(gt=0, lt=10_000_000, allow_inf_nan=False)
+
+
+def _active_listing_for_bidder(db: DBSession, listing_id: int, user: User) -> Listing:
+    listing = db.scalar(select(Listing).where(Listing.id == listing_id).options(*_load_opts()).with_for_update())
+    if not listing:
+        raise HTTPException(status_code=404, detail="Listing not found.")
+    if listing.farmer_id == user.id:
+        raise HTTPException(status_code=403, detail="You cannot bid on your own listing.")
+    if listing.status != "active" or listing.closes_at <= utcnow():
+        raise HTTPException(status_code=400, detail="Bidding has closed for this listing.")
+    return listing
 
 
 @router.post("/listings/{listing_id}/bids")
@@ -266,49 +319,39 @@ def place_bid(listing_id: int, body: BidIn, user: User = Depends(get_current_use
     if not bid_limiter.allow(f"user:{user.id}"):
         raise HTTPException(status_code=429, detail="Too many bids. Please wait a few seconds and try again.")
     close_expired(db)
-    amount = money(body.amount)
+    amount, qty = money(body.amount), money(body.quantity_kg)
 
     # Serialise bids per listing so two bids at the same moment are handled strictly in order.
     # (with_for_update also locks the row on PostgreSQL if several server processes are used.)
     with _lock_for(listing_id):
         db.expire_all()
-        listing = db.scalar(
-            select(Listing).where(Listing.id == listing_id).options(*_load_opts()).with_for_update()
-        )
-        if not listing:
-            raise HTTPException(status_code=404, detail="Listing not found.")
-        if listing.farmer_id == user.id:
-            raise HTTPException(status_code=403, detail="You cannot bid on your own listing.")
-        if not user.name or not user.location:
-            raise HTTPException(status_code=400, detail={"message": "Please add your name and location before bidding.", "code": "profile_incomplete"})
-        if listing.status != "active" or listing.closes_at <= utcnow():
-            raise HTTPException(status_code=400, detail="Bidding has closed for this listing.")
+        listing = _active_listing_for_bidder(db, listing_id, user)
+        mine = [b for b in listing.bids if b.bidder_id == user.id]
+        if any(b.withdrawn for b in mine):
+            raise HTTPException(status_code=400, detail="You withdrew from this auction, so you cannot bid on it again.")
+        if amount < listing.base_price:
+            raise HTTPException(status_code=400, detail={
+                "message": f"Offer at least the base price of ₹{listing.base_price:g} per kg.", "field": "amount"})
+        if qty < config.MIN_BID_QUANTITY_KG or qty > listing.quantity_kg:
+            raise HTTPException(status_code=400, detail={
+                "message": f"Choose between {config.MIN_BID_QUANTITY_KG:g} and {kg(listing.quantity_kg)} kg.",
+                "field": "quantity_kg"})
+        previous = offers(listing).get(user.id)
+        if previous and round(amount * qty, 2) <= previous.total:
+            raise HTTPException(status_code=400, detail={
+                "message": f"Your new offer must be higher than your current total of ₹{previous.total:,.2f}. "
+                           "Raise the price or the quantity.", "field": "amount"})
 
-        top = max((b.amount for b in listing.bids), default=None)
-        inc = config.MIN_BID_INCREMENT
-        if top is None:
-            if amount < listing.base_price:
-                raise HTTPException(status_code=400, detail={
-                    "message": f"Your bid must be at least the base price of ₹{listing.base_price:g} per kg.",
-                    "top_bid": None})
-        else:
-            if amount <= top:
-                raced = body.seen_top is not None and body.seen_top < top
-                msg = (f"Someone just bid higher. Current top: ₹{top:g} per kg." if raced
-                       else f"Your bid must be higher than the current top bid of ₹{top:g} per kg.")
-                raise HTTPException(status_code=409 if raced else 400, detail={"message": msg, "top_bid": money(top)})
-            if amount < top + inc:
-                raise HTTPException(status_code=400, detail={
-                    "message": f"Bid at least ₹{money(top + inc):g} per kg (minimum increase is ₹{inc:g}).",
-                    "top_bid": money(top)})
-
-        db.add(Bid(listing_id=listing.id, bidder_id=user.id, amount=amount))
+        leader_before = leader_id(listing)
+        bid = Bid(listing=listing, bidder=user, amount=amount, quantity_kg=qty)
+        db.add(bid)
+        db.flush()  # sets created_at, needed for the ranking
         # Tell the person who was on top (unless they just raised their own bid) that they were outbid.
-        leader = min((b for b in listing.bids if b.amount == top), key=lambda b: (b.created_at, b.id), default=None)
-        if leader and leader.bidder_id != user.id:
-            notify(db, leader.bidder_id,
+        if leader_before and leader_before != user.id and leader_id(listing) == user.id:
+            notify(db, leader_before,
                    f"You are no longer the top bidder on {listing.crop_name} by {listing.farmer.name}. "
-                   f"New top bid: ₹{amount:g} per kg. Bid again before it closes.", "outbid", listing.id)
+                   f"New top offer: ₹{amount:g} per kg for {kg(qty)} kg (₹{bid.total:,.2f}). Bid again before it closes.",
+                   "outbid", listing.id)
         db.commit()
         db.refresh(listing)
         payload = live_payload(listing)
@@ -317,11 +360,40 @@ def place_bid(listing_id: int, body: BidIn, user: User = Depends(get_current_use
     return {**payload, "message": "Your bid was placed."}
 
 
-def _my_bid_status(listing: Listing, user_id: int, my_top: float, top: float) -> tuple[str, str | None]:
+@router.post("/listings/{listing_id}/bids/withdraw")
+def withdraw_bid(listing_id: int, user: User = Depends(get_current_user), db: DBSession = Depends(get_db)):
+    """Take back your offer while bidding is open. Counts towards your spam rate; you cannot bid here again."""
+    close_expired(db)
+    with _lock_for(listing_id):
+        db.expire_all()
+        listing = _active_listing_for_bidder(db, listing_id, user)
+        if user.id not in offers(listing):
+            raise HTTPException(status_code=400, detail="You have no bid on this listing.")
+        leader_before = leader_id(listing)
+        for b in listing.bids:
+            if b.bidder_id == user.id:
+                b.withdrawn = True
+        db.flush()
+        new_leader = leader_id(listing)
+        if leader_before == user.id and new_leader:
+            notify(db, new_leader, f"You are now the top bidder on {listing.crop_name} by {listing.farmer.name}.",
+                   "top_again", listing.id)
+        db.commit()
+        db.refresh(listing)
+        payload = live_payload(listing)
+    rooms.broadcast_threadsafe(listing_id, payload)
+    return {**payload, "message": "Your bid was withdrawn."}
+
+
+def _my_bid_status(listing: Listing, user_id: int) -> tuple[str, str | None]:
+    if user_id not in offers(listing):
+        return "withdrawn", None
     mine = [s for s in listing.selections if s.bidder_id == user_id]
     active_mine = next((s for s in mine if s.status != "declined"), None)
     if listing.status == "active":
-        return ("leading" if my_top >= top else "outbid"), None
+        return ("leading" if leader_id(listing) == user_id else "outbid"), None
+    if listing.status == "cancelled":
+        return "cancelled", None
     if active_mine:
         if active_mine.rank == "primary":
             return "won", None
@@ -341,16 +413,20 @@ def my_bids(user: User = Depends(get_current_user), db: DBSession = Depends(get_
         return []
     listings = db.scalars(select(Listing).where(Listing.id.in_(listing_ids)).options(*_load_opts())).all()
     out = []
-    for l in listings:
+    for l, c in zip(listings, cards(db, listings)):
         mine = [b for b in l.bids if b.bidder_id == user.id]
-        my_top = max(b.amount for b in mine)
-        status, rank = _my_bid_status(l, user.id, my_top, max(b.amount for b in l.bids))
+        last = max(mine, key=lambda b: (b.created_at, b.id))
+        status, rank = _my_bid_status(l, user.id)
+        sale = deal(l)
         out.append({
-            **card(l),
-            "my_top_bid": money(my_top),
-            "my_last_bid_at": iso(max(b.created_at for b in mine)),
+            **c,
+            "my_top_bid": money(last.amount),
+            "my_quantity_kg": last.quantity_kg,
+            "my_total": money(last.total),
+            "my_last_bid_at": iso(last.created_at),
             "my_status": status,
             "backup_rank": rank,
+            "can_invoice": bool(sale and sale.bidder_id == user.id),
         })
     out.sort(key=lambda r: r["my_last_bid_at"], reverse=True)
     return out

@@ -5,8 +5,8 @@ import { Field, Loading, Notice, PageHeader, Spinner } from '../components/ui.js
 import { ALLOWED_IMAGE_TYPES } from '../config.js'
 import { useIdentity } from '../context/IdentityContext.jsx'
 import { useSuggestedPrice } from '../hooks/useSuggestedPrice.js'
-import { t } from '../i18n/index.js'
-import { toLocalInput } from '../lib/format.js'
+import { t, tName } from '../i18n/index.js'
+import { perKg, rupees, toLocalInput } from '../lib/format.js'
 
 const DAY = 86400_000
 const MINUTE = 60_000
@@ -29,7 +29,8 @@ export default function SellCrop() {
   const [formError, setFormError] = useState(null)
   const [busy, setBusy] = useState(false)
   const [prefilling, setPrefilling] = useState(Boolean(relistId))
-  const { available: aiAvailable } = useSuggestedPrice(form.crop_name, form.quantity_kg, form.location)
+  const cropForPrice = form.crop_name === 'Other' ? form.custom_crop_name : form.crop_name
+  const suggestion = useSuggestedPrice(cropForPrice, form.location)
 
   // Relist: prefill from the old listing (photo is reused unless a new one is chosen).
   useEffect(() => {
@@ -92,8 +93,8 @@ export default function SellCrop() {
     const e = validate()
     setErrors(e)
     if (Object.keys(e).length) { document.querySelector('[aria-invalid="true"]')?.focus(); return }
-    // First time selling from this browser? Ask for name, phone and location, then list the crop.
-    requireIdentity(() => send(), { location: form.location })
+    // Not signed in? Sign in (or create an account) first, then the crop is listed.
+    requireIdentity(() => send())
   }
 
   const send = async () => {
@@ -122,7 +123,7 @@ export default function SellCrop() {
           <Field label={t('sellForm.crop')} htmlFor="crop" error={errors.crop_name} required>
             <select id="crop" className={inputCls('crop_name')} value={form.crop_name} onChange={set('crop_name')} aria-invalid={Boolean(errors.crop_name)}>
               <option value="">{t('sellForm.cropPh')}</option>
-              {config.crops.map((c) => <option key={c} value={c}>{c}</option>)}
+              {config.crops.map((c) => <option key={c} value={c}>{tName('crop', c)}</option>)}
               <option value="Other">{t('sellForm.other')}</option>
             </select>
           </Field>
@@ -137,17 +138,16 @@ export default function SellCrop() {
           <Field label={t('sellForm.qty')} htmlFor="qty" error={errors.quantity_kg} required>
             <input id="qty" type="number" inputMode="decimal" min="0" step="any" className={inputCls('quantity_kg')} value={form.quantity_kg} onChange={set('quantity_kg')} placeholder="500" aria-invalid={Boolean(errors.quantity_kg)} />
           </Field>
-          <Field label={t('sellForm.price')} htmlFor="price" error={errors.base_price} required
-            hint={aiAvailable ? null : t('sellForm.aiSoon')}>
+          <Field label={t('sellForm.price')} htmlFor="price" error={errors.base_price} required>
             <div className="relative">
               <span className="absolute left-4 top-1/2 -translate-y-1/2 font-semibold text-soil-600">₹</span>
               <input id="price" type="number" inputMode="decimal" min="0" step="0.5" className={`${inputCls('base_price')} pl-8 pr-20`} value={form.base_price} onChange={set('base_price')} placeholder="20" aria-invalid={Boolean(errors.base_price)} />
               <span className="absolute right-4 top-1/2 -translate-y-1/2 text-sm text-soil-600">{t('common.perKg')}</span>
             </div>
-            {/* AI suggested price: placeholder hook only (see hooks/useSuggestedPrice.js). */}
-            <button type="button" disabled className="btn-ghost btn-sm mt-2 border border-dashed border-soil-300" title={t('sellForm.aiSoon')}>✨ {t('sellForm.aiButton')}</button>
           </Field>
         </div>
+        <SuggestedPrice crop={cropForPrice} {...suggestion}
+          onUse={(v) => { setForm((f) => ({ ...f, base_price: String(v) })); setErrors((x) => ({ ...x, base_price: undefined })) }} />
 
         <Field label={t('sellForm.photo')} htmlFor="photo" error={errors.photo} hint={t('sellForm.photoHint', { mb: config.max_upload_mb })} required>
           <div className="flex items-center gap-4">
@@ -172,7 +172,7 @@ export default function SellCrop() {
           <Field label={t('sellForm.quality')} htmlFor="grade" error={errors.quality_grade}>
             <select id="grade" className={inputCls('quality_grade')} value={form.quality_grade} onChange={set('quality_grade')}>
               <option value="">{t('sellForm.qualityNone')}</option>
-              {config.quality_grades.map((g) => <option key={g} value={g}>{g}</option>)}
+              {config.quality_grades.map((g) => <option key={g} value={g}>{tName('grade', g)}</option>)}
             </select>
           </Field>
         </div>
@@ -182,6 +182,30 @@ export default function SellCrop() {
           {busy && <Spinner className="h-5 w-5 text-white" />} {t('sellForm.submit')}
         </button>
       </form>
+    </div>
+  )
+}
+
+/** ✨ Suggested base price: average of today's mandi prices for the crop in the farmer's state. */
+function SuggestedPrice({ crop, loading, data, onUse }) {
+  if (!crop || crop.trim().length < 2) {
+    return <p className="text-sm text-soil-600 -mt-2">✨ {t('suggest.pickCrop')}</p>
+  }
+  if (loading && !data) return <p className="text-sm text-soil-600 -mt-2 flex items-center gap-2"><Spinner className="h-4 w-4" /> {t('suggest.loading')}</p>
+  if (!data) return null
+  if (!data.available) return <div className="-mt-2"><Notice>✨ {t('suggest.none', { crop: tName('crop', data.crop) })}</Notice></div>
+  return (
+    <div className="-mt-2 rounded-xl border-2 border-harvest-500 bg-harvest-400/15 p-4 space-y-2" aria-live="polite">
+      <p className="font-semibold">✨ {t('suggest.title')}</p>
+      <p className="text-2xl font-extrabold text-leaf-900">{perKg(data.price_per_kg)}</p>
+      <p className="text-sm text-soil-800">
+        {data.scope === 'state'
+          ? t('suggest.basisState', { crop: tName('crop', data.crop), state: data.state, n: data.markets })
+          : t('suggest.basisIndia', { crop: tName('crop', data.crop), state: data.state, n: data.markets })}
+        {' '}{t('suggest.range', { min: rupees(data.min_per_kg), max: rupees(data.max_per_kg) })}
+      </p>
+      {data.source === 'sample' && <p className="text-sm font-semibold text-soil-800">⚠️ {t('suggest.sample')}</p>}
+      <button type="button" className="btn-accent btn-sm" onClick={() => onUse(data.price_per_kg)}>{t('suggest.use')}</button>
     </div>
   )
 }

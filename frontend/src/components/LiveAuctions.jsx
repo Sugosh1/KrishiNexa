@@ -2,7 +2,7 @@ import { Link } from 'react-router-dom'
 import { ALL_CROPS_ROW_SIZE, CROP_EMOJI } from '../config.js'
 import { useIdentity } from '../context/IdentityContext.jsx'
 import { useFetch } from '../hooks/useData.js'
-import { t } from '../i18n/index.js'
+import { t, tName } from '../i18n/index.js'
 import CropCard from './CropCard.jsx'
 import { EmptyState, ErrorState, Loading } from './ui.jsx'
 
@@ -30,7 +30,7 @@ export function CropRows({ listings }) {
   const order = (c) => { const i = config.crops.indexOf(c); return i === -1 ? 100 : i }
   const crops = [...groups.keys()].sort((a, b) => order(a) - order(b) || a.localeCompare(b))
   return crops.map((crop) => (
-    <Row key={crop} title={`${CROP_EMOJI[crop] || '🌿'} ${crop}`} count={groups.get(crop).length}>
+    <Row key={crop} title={`${CROP_EMOJI[crop] || '🌿'} ${tName('crop', crop)}`} count={groups.get(crop).length}>
       {groups.get(crop).map((l) => <CropCard key={l.id} listing={l} />)}
     </Row>
   ))

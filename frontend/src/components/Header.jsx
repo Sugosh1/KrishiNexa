@@ -4,6 +4,7 @@ import { APP_NAME } from '../config.js'
 import { useIdentity } from '../context/IdentityContext.jsx'
 import { t } from '../i18n/index.js'
 import ChatButton from './ChatButton.jsx'
+import LanguageButton from './LanguageButton.jsx'
 import NotificationBell from './NotificationBell.jsx'
 import Sidebar from './Sidebar.jsx'
 
@@ -31,14 +32,18 @@ export default function Header() {
             <img src="/favicon.svg" alt="" className="w-8 h-8" /> <span className="hidden min-[400px]:inline">{APP_NAME}</span>
           </Link>
 
-          {/* Admin page is open for now (prototype); access control will be added later. */}
-          <Link to="/admin" className="rounded-xl px-2.5 sm:px-3 py-2 font-semibold whitespace-nowrap bg-leaf-700 hover:bg-leaf-600"><span className="hidden min-[400px]:inline">🛠️ </span>{t('nav.admin')}</Link>
+          <LanguageButton />
+
+          {/* Only admin accounts see the Admin page (the server checks too). */}
+          {user?.is_admin && (
+            <Link to="/admin" className="rounded-xl px-2.5 sm:px-3 py-2 font-semibold whitespace-nowrap bg-leaf-700 hover:bg-leaf-600"><span className="hidden min-[400px]:inline">🛠️ </span>{t('nav.admin')}</Link>
+          )}
 
           {/* keyed by user so a different user's notifications load at once after switching */}
           {user && <ChatButton key={`chat-${user.name}`} />}
           {user && <NotificationBell key={user.name} />}
 
-          {/* Shows the user name once this browser has sold or bid. */}
+          {/* Signed in: the user name opens the account menu. */}
           {user && (
             <div className="relative" ref={userBox}>
               <button className="flex items-center gap-2 rounded-xl px-2.5 py-2 hover:bg-leaf-700 max-w-[9rem] sm:max-w-[14rem]" onClick={() => setUserOpen((o) => !o)} aria-expanded={userOpen} aria-label={user.name}>
@@ -49,6 +54,7 @@ export default function Header() {
                 <div className="absolute right-0 mt-2 w-60 bg-white text-soil-900 rounded-2xl shadow-xl border border-soil-100 overflow-hidden z-50">
                   <div className="px-4 py-3 border-b border-soil-100">
                     <p className="font-bold truncate">{user.name}</p>
+                    <p className="text-sm text-soil-600 truncate">{user.email}</p>
                     <p className="text-sm text-soil-600">{t(`label.${user.label}`)}</p>
                   </div>
                   {[{ to: '/my-listings', label: t('user.myListings') }, { to: '/my-bids', label: t('user.myBids') }, { to: '/my-orders', label: t('user.myOrders') }, { to: '/chats', label: t('user.chats') }, { to: '/rewards', label: t('nav.rewards') }].map((l) => (

@@ -32,12 +32,21 @@ MAX_AUCTION_DAYS = _float("MAX_AUCTION_DAYS", 7)
 # Grace so a farmer who picks "1 minute from now" is not rejected for the seconds spent submitting.
 AUCTION_MIN_GRACE_SECONDS = 45
 
-MIN_BID_INCREMENT = _float("MIN_BID_INCREMENT", 1)
 BID_RATE_LIMIT_COUNT = _int("BID_RATE_LIMIT_COUNT", 5)
 BID_RATE_LIMIT_SECONDS = _int("BID_RATE_LIMIT_SECONDS", 10)
 
 SELECTION_REMINDER_HOURS = _int("SELECTION_REMINDER_HOURS", 48)
 MAX_BACKUPS = 2
+MIN_BID_QUANTITY_KG = 1  # a bidder can ask for any amount from 1 kg up to the full listing
+
+# Login. Only @gmail.com addresses are accepted. Sessions last SESSION_DAYS; passwords are stored as hashes.
+SESSION_DAYS = _int("SESSION_DAYS", 30)
+PASSWORD_MIN_LENGTH = 8
+LOGIN_RATE_LIMIT_COUNT = _int("LOGIN_RATE_LIMIT_COUNT", 10)
+LOGIN_RATE_LIMIT_SECONDS = _int("LOGIN_RATE_LIMIT_SECONDS", 300)
+# The Snowsight preview (and some proxies) drop the Authorization header. When this is on, the site also sends
+# the session token as a ?session= URL parameter. Keep it off on a real server: URLs end up in logs.
+SESSION_IN_URL = os.getenv("SESSION_IN_URL", "").lower() in ("1", "true", "yes")
 
 # Voice assistant (Gemini Live). The key stays on the server; browsers get a short-lived, single-use token.
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")

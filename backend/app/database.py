@@ -34,5 +34,19 @@ def get_db():
 
 
 def init_db():
+    from sqlalchemy import inspect
+
     from . import models  # noqa: F401  (register tables)
+    # A database made by an older version (before login, bid quantities and spam rates) lacks new columns.
+    # create_all() never changes existing tables, so stop with a clear message instead of failing later.
+    insp = inspect(engine)
+    for table in Base.metadata.sorted_tables:
+        if insp.has_table(table.name):
+            have = {c["name"] for c in insp.get_columns(table.name)}
+            missing = sorted(c.name for c in table.columns if c.name not in have)
+            if missing:
+                raise RuntimeError(
+                    f"The database is from an older version of the app (table '{table.name}' has no "
+                    f"{', '.join(missing)}). Reset it with the demo data:  python seed.py  (this deletes old data)."
+                )
     Base.metadata.create_all(engine)

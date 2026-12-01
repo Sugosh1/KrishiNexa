@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { useFetch } from '../hooks/useData.js'
-import { t } from '../i18n/index.js'
+import { t, tName } from '../i18n/index.js'
 import Icon from './Icon.jsx'
 import { ErrorState, Loading } from './ui.jsx'
 
@@ -47,7 +47,7 @@ export default function PriceHistory({ row, onClose }) {
         <div className="flex items-start justify-between gap-4 border-b border-gray-200 px-5 py-4">
           <div>
             <p className="text-xs font-semibold uppercase tracking-wider text-gray-500">{t('prices.history')}</p>
-            <h2 className="text-xl font-bold text-gray-900">{row.commodity}{row.variety ? <span className="font-normal text-gray-500"> · {row.variety}</span> : null}</h2>
+            <h2 className="text-xl font-bold text-gray-900">{tName('crop', row.commodity)}{row.variety ? <span className="font-normal text-gray-500"> · {row.variety}</span> : null}</h2>
             <p className="mt-0.5 flex items-center gap-1 text-sm text-gray-600"><Icon name="pin" className="w-4 h-4" /> {place}</p>
           </div>
           <button className="rounded-lg p-2 text-gray-500 hover:bg-gray-100" onClick={onClose} aria-label={t('common.close')}><Icon name="close" /></button>

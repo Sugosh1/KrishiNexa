@@ -292,12 +292,17 @@ class UnknownState(ValueError):
     pass
 
 
-def get_prices(state: str | None = None) -> dict:
-    """Today's prices in one state, by district. `states` lists every state with prices today;
-    without a choice the home state (Karnataka) is shown."""
+def _current_all():
     recs, source, reason = _records("all", _live_current_all, lambda: _sample_records(today_ist()),
                                     config.MANDI_CACHE_MINUTES * 60)
     _remember(recs)
+    return recs, source, reason
+
+
+def get_prices(state: str | None = None) -> dict:
+    """Today's prices in one state, by district. `states` lists every state with prices today;
+    without a choice the home state (Karnataka) is shown."""
+    recs, source, reason = _current_all()
     states = sorted({r["state"] for r in recs if r["state"]}, key=str.lower)
     by_lower = {s.lower(): s for s in states}
     if state:
@@ -375,3 +380,53 @@ def commodity_names() -> dict:
     get_prices()  # makes sure today's state commodities are known
     names = sorted(set(known_commodities()) | set(SAMPLE_CROPS), key=str.lower)
     return {"commodities": names}
+
+
+# ---------------------------------------------------------------- 3. suggested base price for the Sell form
+
+# Sell-form crop names that Agmarknet reports under other commodity names.
+CROP_COMMODITIES = {
+    "Rice": ["Rice", "Paddy(Dhan)(Common)"],
+    "Chilli": ["Green Chilli"],  # dry chillies cost ~10x more; averaging both would mislead
+    "Soybean": ["Soyabean"],
+    "Ginger": ["Ginger(Green)"],
+}
+
+
+INDIAN_STATES = [
+    "Andaman and Nicobar", "Andhra Pradesh", "Arunachal Pradesh", "Assam", "Bihar", "Chandigarh", "Chhattisgarh",
+    "Chattisgarh", "Dadra and Nagar Haveli", "Daman and Diu", "Delhi", "Goa", "Gujarat", "Haryana",
+    "Himachal Pradesh", "Jammu and Kashmir", "Jharkhand", "Karnataka", "Kerala", "Ladakh", "Lakshadweep",
+    "Madhya Pradesh", "Maharashtra", "Manipur", "Meghalaya", "Mizoram", "Nagaland", "Odisha", "Puducherry",
+    "Punjab", "Rajasthan", "Sikkim", "Tamil Nadu", "Telangana", "Tripura", "Uttar Pradesh", "Uttarakhand",
+    "West Bengal",
+]
+
+
+def state_in(location: str, states: list[str]) -> str | None:
+    """'Gokak, Belagavi, Karnataka' -> 'Karnataka' (the longest state name found in the text)."""
+    text = f" {(location or '').lower()} "
+    found = [s for s in states if s.lower() in text]
+    return max(found, key=len) if found else None
+
+
+def suggest_price(crop: str, location: str = "") -> dict:
+    """Average of today's modal prices for the crop across every mandi in the farmer's state, in ₹ per kg.
+    If no mandi in that state reported the crop today, the India average is used instead."""
+    recs, source, reason = _current_all()
+    states = sorted({r["state"] for r in recs if r["state"]}, key=str.lower)
+    state = state_in(location, states) or state_in(location, INDIAN_STATES) or config.MANDI_STATE
+    crop = canonical_crop(crop)
+    names = {n.lower() for n in CROP_COMMODITIES.get(crop, [crop])}
+    rows = [r for r in recs if r["commodity"].lower() in names and r["modal_price"] is not None]
+    scope = "state"
+    mine = [r for r in rows if r["state"].lower() == state.lower()]
+    if not mine:
+        mine, scope = rows, "india"
+    out = {**_meta(source, reason), "crop": crop, "state": state, "scope": scope, "available": bool(mine)}
+    if not mine:
+        return out
+    per_kg = [r["modal_price"] / 100 for r in mine]
+    return {**out, "price_per_kg": round(mean(per_kg), 2), "min_per_kg": round(min(per_kg), 2),
+            "max_per_kg": round(max(per_kg), 2), "markets": len({(r["state"], r["market"]) for r in mine}),
+            "date": max((r["arrival_date"] for r in mine), key=lambda d: _parse_day(d) or date.min)}

@@ -6,7 +6,7 @@ import { EmptyState, ErrorState, Loading, Notice, PageHeader, Spinner } from '..
 import { CHAT_POLL_MS } from '../config.js'
 import { useIdentity } from '../context/IdentityContext.jsx'
 import { useFetch } from '../hooks/useData.js'
-import { t } from '../i18n/index.js'
+import { t, tName } from '../i18n/index.js'
 import { dateTime, kg } from '../lib/format.js'
 
 /** Deal chats: farmer <-> the buyer they chose. List on the left, conversation on the right (one at a time on phones). */
@@ -39,7 +39,7 @@ export default function Chats() {
                         <span className="font-bold truncate">{c.other.name}</span>
                         {c.unread > 0 && <span className="min-w-[22px] h-[22px] px-1 rounded-full bg-red-600 text-white text-xs font-bold flex items-center justify-center">{c.unread}</span>}
                       </span>
-                      <span className="block text-xs text-soil-600 truncate">{t(c.other.role === 'farmer' ? 'chat.roleFarmer' : 'chat.roleBuyer')} · {t('chat.about', { crop: c.crop_name, qty: kg(c.quantity_kg) })}</span>
+                      <span className="block text-xs text-soil-600 truncate">{t(c.other.role === 'farmer' ? 'chat.roleFarmer' : 'chat.roleBuyer')} · {t('chat.about', { crop: tName('crop', c.crop_name), qty: kg(c.quantity_kg) })}</span>
                       <span className={`block text-sm truncate ${c.unread ? 'font-semibold text-soil-900' : 'text-soil-600'}`}>
                         {c.last ? `${c.last.mine ? `${t('chat.you')}: ` : ''}${c.last.body}` : t('chat.noMessages')}
                       </span>
@@ -118,7 +118,7 @@ function Conversation({ listingId, buyerId, onBack, onActivity }) {
         <button className="md:hidden btn-ghost btn-sm -ml-1" onClick={onBack}>← {t('chat.back')}</button>
         <div className="min-w-0 flex-1">
           <p className="font-bold truncate">{meta.other.name} <span className="font-normal text-sm text-soil-600">· {t(meta.other.role === 'farmer' ? 'chat.roleFarmer' : 'chat.roleBuyer')}</span></p>
-          <p className="text-sm text-soil-600 truncate">{t('chat.about', { crop: meta.crop_name, qty: kg(meta.quantity_kg) })}</p>
+          <p className="text-sm text-soil-600 truncate">{t('chat.about', { crop: tName('crop', meta.crop_name), qty: kg(meta.quantity_kg) })}</p>
         </div>
         <Link to={`/listings/${meta.listing_id}`} className="btn-ghost btn-sm whitespace-nowrap">{t('chat.openListing')}</Link>
       </div>

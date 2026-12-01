@@ -18,13 +18,28 @@ def utcnow() -> datetime:
 
 
 class User(Base):
-    """Created the first time someone sells or bids. The name is the user name (unique, see index below)."""
+    """An account. Signs in with email (@gmail.com) + password; the name is the public user name (unique)."""
     __tablename__ = "users"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     name: Mapped[str] = mapped_column(String(80))
     phone: Mapped[str] = mapped_column(String(10), index=True)
     location: Mapped[str] = mapped_column(String(160), default="")
+    email: Mapped[str] = mapped_column(String(120), unique=True)  # stored lower-case
+    password_hash: Mapped[str] = mapped_column(String(200))
+    is_admin: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class AuthSession(Base):
+    """A signed-in browser. Only a SHA-256 hash of the token is stored."""
+    __tablename__ = "auth_sessions"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    expires_at: Mapped[datetime] = mapped_column(DateTime)
+
+    user: Mapped[User] = relationship()
 
 
 class Listing(Base):
@@ -41,6 +56,10 @@ class Listing(Base):
     closes_at: Mapped[datetime] = mapped_column(DateTime, index=True)
     # active | closed | deal_pending | sold | cancelled
     status: Mapped[str] = mapped_column(String(20), default="active", index=True)
+    # Why it was cancelled: "farmer" (Cancel listing; counts for the spam rate), "no_bids" or "relisted" (do not count).
+    cancel_reason: Mapped[str | None] = mapped_column(String(12), nullable=True)
+    # Set on the auction that is opened automatically for the quantity left over after a partial sale.
+    parent_id: Mapped[int | None] = mapped_column(ForeignKey("listings.id", ondelete="SET NULL"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
     farmer: Mapped[User] = relationship()
@@ -49,13 +68,20 @@ class Listing(Base):
 
 
 class Bid(Base):
-    """Every bid is kept as history. The graph uses each bidder's highest bid."""
+    """Every bid is kept as history. A bidder's offer is their latest bid: ₹ per kg for the kg they want.
+    Bidders are ranked by the total (amount × quantity_kg). Withdrawn bids stay as history but do not count."""
     __tablename__ = "bids"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     listing_id: Mapped[int] = mapped_column(ForeignKey("listings.id", ondelete="CASCADE"), index=True)
     bidder_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
-    amount: Mapped[float] = mapped_column(Float)
+    amount: Mapped[float] = mapped_column(Float)  # ₹ per kg
+    quantity_kg: Mapped[float] = mapped_column(Float)
+    withdrawn: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+    @property
+    def total(self) -> float:
+        return round(self.amount * self.quantity_kg, 2)
 
     listing: Mapped[Listing] = relationship(back_populates="bids")
     bidder: Mapped[User] = relationship()
@@ -68,6 +94,10 @@ class Selection(Base):
     bidder_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
     rank: Mapped[str] = mapped_column(String(10))  # primary | backup1 | backup2
     status: Mapped[str] = mapped_column(String(12))  # selected | declined | completed | waiting
+    # The bidder's offer when chosen (kept for the deal and the invoice).
+    price_per_kg: Mapped[float] = mapped_column(Float)
+    quantity_kg: Mapped[float] = mapped_column(Float)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
     listing: Mapped[Listing] = relationship(back_populates="selections")

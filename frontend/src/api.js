@@ -1,32 +1,37 @@
 import { t } from './i18n/index.js'
 
-// The user name of whoever is signed in. There is no password: the name is the identity.
-// Each browser tab has its own user (sessionStorage), so several users can be tested side by side.
-// A new tab starts as the last user signed in anywhere in this browser (localStorage).
-const NAME_KEY = 'kn_user_name'
+// The session token of whoever is signed in on this tab. Each tab keeps its own (sessionStorage), so a
+// farmer and a buyer can be tested side by side; a new tab starts signed in as the last account used in
+// this browser (localStorage). Signing out removes the token from both.
+const TOKEN_KEY = 'kn_session'
 const SIGNED_OUT_KEY = 'kn_signed_out'
 
-export const userName = {
+export const session = {
   get: () => {
-    const mine = sessionStorage.getItem(NAME_KEY)
+    const mine = sessionStorage.getItem(TOKEN_KEY)
     if (mine || sessionStorage.getItem(SIGNED_OUT_KEY)) return mine
-    const last = localStorage.getItem(NAME_KEY)
-    if (last) sessionStorage.setItem(NAME_KEY, last)
+    const last = localStorage.getItem(TOKEN_KEY)
+    if (last) sessionStorage.setItem(TOKEN_KEY, last)
     return last
   },
-  set: (name) => {
-    sessionStorage.setItem(NAME_KEY, name)
+  set: (token) => {
+    sessionStorage.setItem(TOKEN_KEY, token)
     sessionStorage.removeItem(SIGNED_OUT_KEY)
-    localStorage.setItem(NAME_KEY, name)
+    localStorage.setItem(TOKEN_KEY, token)
   },
-  /** Sign out this tab only. Other tabs keep their user. */
+  /** Sign out this tab. Other tabs signed in with another account keep it. */
   clear: () => {
-    const name = sessionStorage.getItem(NAME_KEY)
-    sessionStorage.removeItem(NAME_KEY)
+    const token = sessionStorage.getItem(TOKEN_KEY)
+    sessionStorage.removeItem(TOKEN_KEY)
     sessionStorage.setItem(SIGNED_OUT_KEY, '1')
-    if (name && localStorage.getItem(NAME_KEY) === name) localStorage.removeItem(NAME_KEY)
+    if (token && localStorage.getItem(TOKEN_KEY) === token) localStorage.removeItem(TOKEN_KEY)
   },
 }
+
+// Some proxies (the Snowsight preview) drop the Authorization header. The server says so in /api/config
+// (session_in_url); then the token also goes in the URL as ?session=.
+let tokenInUrl = false
+export const setTokenInUrl = (on) => { tokenInUrl = Boolean(on) }
 
 export class ApiError extends Error {
   constructor(status, message, fields = {}, extra = {}) {
@@ -50,17 +55,20 @@ function parseError(status, body) {
   return new ApiError(status, t('error.generic'))
 }
 
-/** Adds ?user=<name> so the server knows who is acting. A URL parameter (not a header or cookie)
- *  is used on purpose: the Snowsight preview and other proxies drop custom headers. */
-function withUser(path) {
-  const name = userName.get()
-  if (!name) return path
-  return `${path}${path.includes('?') ? '&' : '?'}user=${encodeURIComponent(name)}`
+function withSession(path) {
+  const token = session.get()
+  if (!token || !tokenInUrl) return path
+  return `${path}${path.includes('?') ? '&' : '?'}session=${encodeURIComponent(token)}`
+}
+
+function authHeaders() {
+  const token = session.get()
+  return token ? { Authorization: `Bearer ${token}` } : {}
 }
 
 /** fetch wrapper: JSON-encodes plain objects, throws ApiError on failure. */
 export async function api(path, { method = 'GET', body, form, signal } = {}) {
-  const headers = {}
+  const headers = authHeaders()
   let payload
   if (form) payload = form
   else if (body !== undefined) {
@@ -69,7 +77,7 @@ export async function api(path, { method = 'GET', body, form, signal } = {}) {
   }
   let res
   try {
-    res = await fetch(withUser(path), { method, headers, body: payload, signal })
+    res = await fetch(withSession(path), { method, headers, body: payload, signal })
   } catch (e) {
     if (e.name === 'AbortError') throw e
     throw new ApiError(0, t('error.network'))
@@ -79,6 +87,31 @@ export async function api(path, { method = 'GET', body, form, signal } = {}) {
   try { data = text ? JSON.parse(text) : null } catch { data = null }
   if (!res.ok) throw parseError(res.status, data)
   return data
+}
+
+/** Downloads a file (e.g. the invoice PDF) as the signed-in user and saves it with the server's file name. */
+export async function download(path, fallbackName) {
+  let res
+  try {
+    res = await fetch(withSession(path), { headers: authHeaders() })
+  } catch {
+    throw new ApiError(0, t('error.network'))
+  }
+  if (!res.ok) {
+    let data = null
+    try { data = await res.json() } catch { data = null }
+    throw parseError(res.status, data)
+  }
+  const name = /filename="([^"]+)"/.exec(res.headers.get('content-disposition') || '')?.[1] || fallbackName
+  const url = URL.createObjectURL(await res.blob())
+  const a = document.createElement('a')
+  a.href = url
+  a.download = name
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 10000)
+  return name
 }
 
 export function wsUrl(path) {

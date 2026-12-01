@@ -4,7 +4,7 @@ import Icon from '../components/Icon.jsx'
 import PriceHistory, { SampleNote, fmtKg, useRecentCrops } from '../components/PriceHistory.jsx'
 import { ErrorState, Loading } from '../components/ui.jsx'
 import { useFetch } from '../hooks/useData.js'
-import { t } from '../i18n/index.js'
+import { t, tName } from '../i18n/index.js'
 import { rupees, timeOnly } from '../lib/format.js'
 
 const POPULAR = ['Tomato', 'Onion', 'Potato', 'Banana', 'Green Chilli', 'Maize']
@@ -102,6 +102,7 @@ function Filter({ id, label, all, value, options, onChange }) {
  * Variety is shown only where a mandi reports the same crop more than once (to tell the rows apart).
  */
 function PriceTable({ rows, cols, onPick }) {
+  const show = (r, key) => (key === 'commodity' ? tName('crop', r[key]) : r[key])
   const same = (r) => cols.map((c) => r[c.key]).join('|')
   const count = rows.reduce((m, r) => m.set(same(r), (m.get(same(r)) || 0) + 1), new Map())
   const [main, ...rest] = cols
@@ -123,11 +124,11 @@ function PriceTable({ rows, cols, onPick }) {
                 onClick={() => onPick(r)} onKeyDown={(e) => e.key === 'Enter' && onPick(r)}
                 aria-label={t('prices.openHistory', { market: r.market })}>
                 <td className="px-4 py-2.5 break-words sm:truncate">
-                  <span className="font-medium">{r[main.key]}</span>
+                  <span className="font-medium">{show(r, main.key)}</span>
                   {variety && <span className="text-gray-500"> ({variety})</span>}
-                  <span className="block text-xs text-gray-500 sm:hidden">{rest.map((c) => r[c.key]).join(' · ')}</span>
+                  <span className="block text-xs text-gray-500 sm:hidden">{rest.map((c) => show(r, c.key)).join(' · ')}</span>
                 </td>
-                {rest.map((c) => <td key={c.key} className="hidden px-4 py-2.5 text-gray-700 sm:table-cell">{r[c.key]}</td>)}
+                {rest.map((c) => <td key={c.key} className="hidden px-4 py-2.5 text-gray-700 sm:table-cell">{show(r, c.key)}</td>)}
                 <td className="px-4 py-2.5 text-right font-semibold">{fmtKg(r.modal_price)}</td>
                 <td className="px-4 py-2.5 text-right text-gray-700">{rupees(r.modal_price)}</td>
               </tr>
@@ -194,7 +195,7 @@ function CropAcrossIndia({ crop, onPick }) {
       <>
         <Status data={data} />
         <div className="rounded-lg border border-gray-200 bg-white p-8 text-center">
-          <p className="text-lg font-semibold">{t('prices.noResults', { crop: data.crop })}</p>
+          <p className="text-lg font-semibold">{t('prices.noResults', { crop: tName('crop', data.crop) })}</p>
           <p className="mt-1 text-gray-600">{t('prices.noResultsHint')}</p>
         </div>
       </>
@@ -209,7 +210,7 @@ function CropAcrossIndia({ crop, onPick }) {
     <>
       <Status data={data} />
       <div className="mb-6 flex flex-wrap items-baseline justify-between gap-2">
-        <h2 className="text-xl font-bold">{t('prices.cropHeading', { crop: data.crop })}</h2>
+        <h2 className="text-xl font-bold">{t('prices.cropHeading', { crop: tName('crop', data.crop) })}</h2>
         <p className="text-sm text-gray-600">{t('prices.reporting', { markets: s.markets, states: s.states })}</p>
       </div>
 

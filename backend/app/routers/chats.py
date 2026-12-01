@@ -44,7 +44,7 @@ def _meta(sel: Selection, user: User) -> dict:
     i_am_farmer = user.id == l.farmer_id
     other = sel.bidder if i_am_farmer else l.farmer
     return {
-        "listing_id": l.id, "buyer_id": sel.bidder_id, "crop_name": l.crop_name, "quantity_kg": l.quantity_kg,
+        "listing_id": l.id, "buyer_id": sel.bidder_id, "crop_name": l.crop_name, "quantity_kg": sel.quantity_kg,
         "photo_url": l.photo_url, "listing_status": l.status,
         "my_role": "farmer" if i_am_farmer else "buyer",
         "other": {"name": other.name, "role": "buyer" if i_am_farmer else "farmer"},

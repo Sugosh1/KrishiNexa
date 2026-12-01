@@ -1,76 +1,77 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
-import { api, userName } from '../api.js'
+import { api, session, setTokenInUrl } from '../api.js'
 import { DEFAULTS } from '../config.js'
 
 /**
- * Who is signed in on this tab. No password: a new person enters name, phone and location the first
- * time they sell or bid (the name becomes their user name). An existing user signs in by name only.
+ * Who is signed in on this tab. People sign in with their Gmail address and password, or create an account
+ * (user name, phone, location, email, password). Browsing needs no account; selling, bidding, chat, orders
+ * and rewards do: those actions open the sign-in window first and then carry on.
  */
 const IdentityContext = createContext(null)
 
 export function IdentityProvider({ children }) {
   const [user, setUser] = useState(null)
-  const [loading, setLoading] = useState(Boolean(userName.get()))
+  const [loading, setLoading] = useState(Boolean(session.get()))
   const [config, setConfig] = useState(DEFAULTS)
-  const [details, setDetails] = useState({ open: false, defaults: {} })
-  const [signInOpen, setSignInOpen] = useState(false)
+  const [auth, setAuth] = useState(null) // null | 'signin' | 'signup'
   // Bumped on sign in / sign out so pages remount and fetch the new user's data.
   const [sessionKey, setSessionKey] = useState(0)
-  const afterDetails = useRef(null)
+  const afterAuth = useRef(null)
 
-  // Load the user remembered for this tab. If that name no longer exists (e.g. demo data was reset), forget it.
+  // Config first (it says whether the token must also go in the URL), then the signed-in user, if any.
   useEffect(() => {
-    const name = userName.get()
-    if (!name) return
-    api(`/api/users/${encodeURIComponent(name)}`)
-      .then(setUser)
-      .catch((e) => { if (e.status === 404) userName.clear() })
-      .finally(() => setLoading(false))
+    let alive = true
+    api('/api/config')
+      .then((c) => { setTokenInUrl(c.session_in_url); if (alive) setConfig({ ...DEFAULTS, ...c }) })
+      .catch(() => {})
+      .finally(() => {
+        if (!session.get()) { setLoading(false); return }
+        api('/api/auth/me')
+          .then((me) => alive && setUser(me))
+          .catch((e) => { if (e.status === 401) session.clear() }) // expired, or demo data was reset
+          .finally(() => alive && setLoading(false))
+      })
+    return () => { alive = false }
   }, [])
 
-  useEffect(() => { api('/api/config').then((c) => setConfig({ ...DEFAULTS, ...c })).catch(() => {}) }, [])
-
-  /** A new user entered their details during a sale or bid; continue that action as them. */
-  const completeIdentity = useCallback((me) => {
-    userName.set(me.name)
+  /** Signed in or signed up: remember the token, then carry on with what the person was doing. */
+  const completeAuth = useCallback(({ token, user: me }) => {
+    session.set(token)
     setUser(me)
-    setDetails({ open: false, defaults: {} })
-    const fn = afterDetails.current
-    afterDetails.current = null
+    setAuth(null)
+    const fn = afterAuth.current
+    afterAuth.current = null
     window.dispatchEvent(new Event('kn:identified'))
     if (fn) setTimeout(() => fn(me), 0)
+    else setSessionKey((k) => k + 1)
   }, [])
 
-  /** Run `fn` now if someone is signed in; otherwise ask a new user for their details first, then run it. */
-  const requireIdentity = useCallback((fn, defaults = {}) => {
+  /** Run `fn` now if someone is signed in; otherwise ask them to sign in first, then run it. */
+  const requireIdentity = useCallback((fn) => {
     if (user) { fn?.(user); return }
-    afterDetails.current = fn || null
-    setDetails({ open: true, defaults })
+    afterAuth.current = fn || null
+    setAuth('signin')
   }, [user])
 
-  /** Sign in as an existing user by name. Throws ApiError (404) if there is no such user. */
-  const signIn = useCallback(async (name) => {
-    const me = await api(`/api/users/${encodeURIComponent(name.trim())}`)
-    userName.set(me.name)
-    setUser(me)
-    setSignInOpen(false)
-    setSessionKey((k) => k + 1)
-    window.dispatchEvent(new Event('kn:identified'))
-    return me
-  }, [])
-
   const signOut = useCallback(() => {
-    userName.clear()
+    api('/api/auth/logout', { method: 'POST' }).catch(() => {})
+    session.clear()
     setUser(null)
     setSessionKey((k) => k + 1)
     window.dispatchEvent(new Event('kn:identified'))
   }, [])
 
+  /** Reload the signed-in user (e.g. after a bid is withdrawn the spam rate changes). */
+  const refreshMe = useCallback(() => {
+    if (session.get()) api('/api/auth/me').then(setUser).catch(() => {})
+  }, [])
+
   const value = {
-    user, loading, config, requireIdentity, completeIdentity, details, signIn, signOut, sessionKey,
-    signInOpen, openSignIn: () => setSignInOpen(true), closeSignIn: () => setSignInOpen(false),
-    openNewUser: () => { setSignInOpen(false); afterDetails.current = null; setDetails({ open: true, defaults: {} }) },
-    closeDetails: () => { afterDetails.current = null; setDetails({ open: false, defaults: {} }) },
+    user, loading, config, requireIdentity, completeAuth, signOut, refreshMe, sessionKey, auth,
+    openSignIn: () => { afterAuth.current = null; setAuth('signin') },
+    openSignUp: () => setAuth('signup'),
+    switchAuth: (mode) => setAuth(mode),
+    closeAuth: () => { afterAuth.current = null; setAuth(null) },
   }
   return <IdentityContext.Provider value={value}>{children}</IdentityContext.Provider>
 }
