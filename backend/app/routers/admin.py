@@ -1,21 +1,25 @@
 """Admin page API. Only accounts marked as admin (users.is_admin) can use it.
 
-Shows users with the details they entered, listings and overall stats, and manages AgriMart
-(add / edit / remove products, see orders and mark them delivered or cancelled).
+Shows users with the details they entered (and bans / unbans them), listings and overall stats, decides
+escrow disputes, and manages AgriMart (add / edit / remove products, see orders and mark them delivered or cancelled).
 """
 from collections import Counter
 
 import math
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
-from pydantic import BaseModel
-from sqlalchemy import case, func, select, update
+from pydantic import BaseModel, Field
+from sqlalchemy import case, delete, func, select, update
 from sqlalchemy.orm import Session as DBSession, selectinload
 
 from .. import config
 from ..auth import get_admin
+from ..models import AuthSession, Dispute, Payment
+from ..realtime import rooms
+from ..services import escrow, wallet
+from ..services.listings import live_payload
 from ..database import get_db
-from ..models import Bid, Coupon, Listing, Order, Product, User
+from ..models import Bid, Coupon, Listing, Order, Product, User, utcnow
 from ..services.labels import LABELS, label_for, users_with_counts
 from ..services.listings import cards, close_expired, notify
 from ..services.spam import bidder_rates, farmer_rates
@@ -55,6 +59,10 @@ def stats(db: DBSession = Depends(get_db)):
         "orders": db.scalar(select(func.count(Order.id))) or 0,
         "coupons_issued": db.scalar(select(func.count(Coupon.id))) or 0,
         "coupons_used": db.scalar(select(func.count(Coupon.id)).where(Coupon.status == "used")) or 0,
+        "open_disputes": db.scalar(select(func.count(Dispute.id)).where(Dispute.status == "open")) or 0,
+        "held_in_escrow": wallet.to_rupees(db.scalar(select(func.sum(Payment.amount_paise)).where(
+            Payment.status.in_(("PAYMENT_HELD", "DISPUTED")))) or 0),
+        "banned_users": db.scalar(select(func.count(User.id)).where(User.is_banned.is_(True))) or 0,
     }
 
 
@@ -72,9 +80,100 @@ def users(q: str | None = None, label: str | None = Query(None), db: DBSession =
         if term and term not in u.name.lower() and term not in u.phone and term not in u.email:
             continue
         out.append({"id": u.id, "name": u.name, "phone": u.phone, "email": u.email, "location": u.location,
-                    "label": lab, "is_admin": u.is_admin, "listings": nl, "bids": nb, "joined": iso(u.created_at),
+                    "label": lab, "is_admin": u.is_admin, "is_banned": u.is_banned, "ban_reason": u.ban_reason,
+                    "banned_at": iso(u.banned_at), "wallet": wallet.to_rupees(u.wallet_paise), "listings": nl, "bids": nb, "joined": iso(u.created_at),
                     "spam_bidder": bidder.get(u.id, {}).get("rate"), "spam_farmer": farmer.get(u.id, {}).get("rate")})
     return out
+
+
+class BanIn(BaseModel):
+    reason: str = ""
+
+
+@router.post("/users/{user_id}/ban")
+def ban(user_id: int, body: BanIn, admin: User = Depends(get_admin), db: DBSession = Depends(get_db)):
+    """Block sign-in and clean up: sign the user out everywhere, cancel their live listings and withdraw their
+    live bids. Deals already in escrow are left for the admin to settle."""
+    u = db.get(User, user_id)
+    if u is None:
+        raise HTTPException(status_code=404, detail="User not found.")
+    if u.is_admin:
+        raise HTTPException(status_code=400, detail="Admin accounts cannot be banned.")
+    reason = clean_text(body.reason, 300)
+    if len(reason) < 5:
+        raise HTTPException(status_code=400, detail={"message": "Write the reason for the ban (at least 5 characters).", "field": "reason"})
+    if u.is_banned:
+        raise HTTPException(status_code=400, detail="This user is already banned.")
+    u.is_banned, u.ban_reason, u.banned_at = True, reason, utcnow()
+    db.execute(delete(AuthSession).where(AuthSession.user_id == u.id))
+    touched, cancelled = set(), 0
+    for l in db.scalars(select(Listing).where(Listing.farmer_id == u.id, Listing.status == "active")):
+        cancelled += 1
+        l.status, l.cancel_reason = "cancelled", "banned"
+        for bidder_id in {b.bidder_id for b in l.bids if not b.withdrawn}:
+            notify(db, bidder_id, f"The listing for {l.crop_name} by {u.name} was removed by an admin.", "cancelled", l.id)
+        touched.add(l.id)
+    live_bids = db.scalars(select(Bid).join(Listing, Bid.listing_id == Listing.id)
+                           .where(Bid.bidder_id == u.id, Bid.withdrawn.is_(False), Listing.status == "active")).all()
+    for b in live_bids:
+        b.withdrawn, b.withdrawn_at = True, utcnow()
+        touched.add(b.listing_id)
+    db.commit()
+    for lid in touched:
+        l = db.get(Listing, lid)
+        db.refresh(l)
+        rooms.broadcast_threadsafe(lid, live_payload(l))
+    return {"ok": True, "cancelled_listings": cancelled, "withdrawn_bids": len(live_bids)}
+
+
+@router.post("/users/{user_id}/unban")
+def unban(user_id: int, db: DBSession = Depends(get_db)):
+    u = db.get(User, user_id)
+    if u is None:
+        raise HTTPException(status_code=404, detail="User not found.")
+    if not u.is_banned:
+        raise HTTPException(status_code=400, detail="This user is not banned.")
+    u.is_banned, u.ban_reason, u.banned_at = False, None, None
+    db.commit()
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------- Escrow disputes
+
+@router.get("/disputes")
+def disputes(admin: User = Depends(get_admin), db: DBSession = Depends(get_db)):
+    """Open disputes first (oldest first), then decided ones (newest first)."""
+    rows = db.scalars(select(Dispute).order_by(case((Dispute.status == "open", 0), else_=1), Dispute.id)).all()
+    open_ = [r for r in rows if r.status == "open"]
+    done = sorted((r for r in rows if r.status != "open"), key=lambda r: r.id, reverse=True)
+    out = []
+    for d in open_ + done:
+        p = d.payment
+        out.append({**escrow.payment_view(p, admin),
+                    "buyer_contact": {"name": p.buyer.name, "phone": p.buyer.phone, "email": p.buyer.email},
+                    "farmer_contact": {"name": p.farmer.name, "phone": p.farmer.phone, "email": p.farmer.email}})
+    return out
+
+
+class ResolveIn(BaseModel):
+    outcome: str  # release | refund | partial
+    refund_amount: float = Field(default=0, ge=0, allow_inf_nan=False)
+    note: str = ""
+
+
+@router.post("/disputes/{dispute_id}/resolve")
+def resolve(dispute_id: int, body: ResolveIn, admin: User = Depends(get_admin), db: DBSession = Depends(get_db)):
+    d = db.get(Dispute, dispute_id)
+    if d is None:
+        raise HTTPException(status_code=404, detail="Dispute not found.")
+    if body.outcome not in ("release", "refund", "partial"):
+        raise HTTPException(status_code=400, detail="Choose release, refund or partial.")
+    p = d.payment
+    escrow.resolve(db, p, body.outcome, wallet.to_paise(body.refund_amount), clean_text(body.note, 500))
+    db.commit()
+    db.refresh(p)
+    rooms.broadcast_threadsafe(p.listing_id, live_payload(p.listing))
+    return escrow.payment_view(p, admin)
 
 
 @router.get("/listings")

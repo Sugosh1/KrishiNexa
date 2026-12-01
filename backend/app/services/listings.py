@@ -184,8 +184,8 @@ def close_expired(db: DBSession) -> list[int]:
 
 
 def current_selection(listing: Listing) -> dict[str, Selection]:
-    """Active selection rows keyed by rank (declined rows are history and excluded)."""
-    return {s.rank: s for s in listing.selections if s.status != "declined"}
+    """Active selection rows keyed by rank (declined and refunded rows are history and excluded)."""
+    return {s.rank: s for s in listing.selections if s.status not in ("declined", "refunded")}
 
 
 def open_remainder(db: DBSession, listing: Listing, sold_kg: float) -> Listing | None:

@@ -39,6 +39,15 @@ SELECTION_REMINDER_HOURS = _int("SELECTION_REMINDER_HOURS", 48)
 MAX_BACKUPS = 2
 MIN_BID_QUANTITY_KG = 1  # a bidder can ask for any amount from 1 kg up to the full listing
 
+# Mock wallet and escrow (no real money). Money paid for a deal is held until the buyer confirms delivery or,
+# if nobody complains, ESCROW_RELEASE_HOURS after payment (0.05 = 3 minutes, handy for demos).
+WALLET_MAX_TXN = _float("WALLET_MAX_TXN", 1_000_000)       # one add or withdraw, in ₹
+WALLET_MAX_BALANCE = _float("WALLET_MAX_BALANCE", 10_000_000)
+ESCROW_RELEASE_HOURS = _float("ESCROW_RELEASE_HOURS", 48)
+DISPUTE_REASONS = ["wrong_quantity", "poor_quality", "damaged", "not_delivered", "other"]
+DISPUTE_MAX_PHOTOS = 3
+DISPUTE_TEXT_MAX = 1000
+
 # Login. Only @gmail.com addresses are accepted. Sessions last SESSION_DAYS; passwords are stored as hashes.
 SESSION_DAYS = _int("SESSION_DAYS", 30)
 PASSWORD_MIN_LENGTH = 8

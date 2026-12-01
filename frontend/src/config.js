@@ -5,8 +5,10 @@ export const APP_NAME = 'KrishiNexa'
 export const MENU_ITEMS = [
   { key: 'sell', labelKey: 'nav.sell', href: '/sell', icon: '🌱' },
   { key: 'auctions', labelKey: 'nav.auctions', href: '/#auctions', icon: '🔨' },
+  { key: 'myBids', labelKey: 'nav.myBids', href: '/my-bids', icon: '🧾' },
   { key: 'prices', labelKey: 'nav.prices', href: '/prices', icon: '📈' },
   { key: 'shop', labelKey: 'nav.shop', href: '/shop', icon: '🛒' },
+  { key: 'wallet', labelKey: 'nav.wallet', href: '/wallet', icon: '👛' },
   { key: 'rewards', labelKey: 'nav.rewards', href: '/rewards', icon: '🎁' },
 ]
 
@@ -23,6 +25,10 @@ export const DEFAULTS = {
   product_categories: { seeds: 'Seeds', fertilizers: 'Fertilizers', equipment: 'Equipment' },
   max_order_quantity: 99,
   chat_message_max: 500,
+  escrow_release_hours: 48,
+  dispute_reasons: ['wrong_quantity', 'poor_quality', 'damaged', 'not_delivered', 'other'],
+  dispute_max_photos: 3,
+  wallet_max_txn: 1000000,
 }
 
 export const ALLOWED_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp']

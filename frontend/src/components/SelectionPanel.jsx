@@ -5,10 +5,11 @@ import { useIdentity } from '../context/IdentityContext.jsx'
 import { t } from '../i18n/index.js'
 import { kg, perKg, rupees } from '../lib/format.js'
 import { SpamChip } from './BidGraph.jsx'
+import EscrowPanel from './EscrowPanel.jsx'
 import Icon from './Icon.jsx'
 import { ErrorState, Loading, Modal, Notice, Spinner, StatusPill } from './ui.jsx'
 
-/** Seller-only panel after bidding closes: choose primary + up to 2 backups, decline, complete. */
+/** Seller-only panel after bidding closes: choose primary + up to 2 backups, then follow the escrow payment. */
 export default function SelectionPanel({ listingId, status, onChanged }) {
   const navigate = useNavigate()
   const { config } = useIdentity()
@@ -18,7 +19,7 @@ export default function SelectionPanel({ listingId, status, onChanged }) {
   const [backups, setBackups] = useState([])
   const [busy, setBusy] = useState(false)
   const [actionError, setActionError] = useState(null)
-  const [confirm, setConfirm] = useState(null) // 'decline' | 'complete' | 'cancel'
+  const [confirm, setConfirm] = useState(null) // 'decline' | 'cancel'
 
   const load = async () => {
     try {
@@ -70,7 +71,9 @@ export default function SelectionPanel({ listingId, status, onChanged }) {
   if (primarySel) {
     const c = primarySel.contact
     const sold = view.status === 'sold'
+    const unpaid = !view.payment || view.payment.status === 'AWAITING_PAYMENT'
     return (
+      <>
       <div className="card p-5 space-y-4">
         <div className="flex items-center justify-between gap-2 flex-wrap">
           <h2 className="text-xl font-bold">{sold ? t('select.soldTitle') : t('select.dealTitle')}</h2>
@@ -80,9 +83,9 @@ export default function SelectionPanel({ listingId, status, onChanged }) {
           <p className="text-sm font-semibold text-leaf-800 uppercase tracking-wide">{t('select.primary')}</p>
           <p className="font-semibold text-leaf-900">{offer(primarySel)}</p>
           <p className="text-lg font-bold mt-1">{c.name}</p>
-          <dl className="mt-2 grid sm:grid-cols-2 gap-x-4 gap-y-1 text-soil-800">
+          <dl className="mt-2 grid gap-y-1 text-soil-800">
             <div>📞 <a className="font-semibold underline text-leaf-800" href={`tel:${c.phone}`}>{c.phone}</a></div>
-            <div>✉️ {c.email || t('select.noEmail')}</div>
+            <div className="break-all">✉️ {c.email || t('select.noEmail')}</div>
             <div className="sm:col-span-2">📍 {c.location}</div>
           </dl>
           <Link to={`/chats?listing=${listingId}&buyer=${primarySel.bidder_id}`} className="btn-outline btn-sm mt-3">
@@ -107,20 +110,19 @@ export default function SelectionPanel({ listingId, status, onChanged }) {
             <p className="text-sm text-soil-600 mt-1">{t('select.backupPrivacy')}</p>
           </div>
         )}
-        {!sold && (
-          <div className="flex flex-wrap gap-3">
-            <button className="btn-primary" disabled={busy} onClick={() => setConfirm('complete')}>✅ {t('select.complete')}</button>
-            <button className="btn-danger" disabled={busy} onClick={() => setConfirm('decline')}>{t('select.decline')}</button>
-          </div>
+        {!sold && primarySel.quantity_kg < view.listing.quantity_kg && (
+          <p className="text-sm text-soil-700">ℹ️ {t('select.restRelisted', { qty: kg(view.listing.quantity_kg - primarySel.quantity_kg) })}</p>
+        )}
+        {!sold && unpaid && (
+          <button className="btn-danger" disabled={busy} onClick={() => setConfirm('decline')}>{t('select.decline')}</button>
         )}
         {actionError && <Notice kind="error">{actionError}</Notice>}
-        <ConfirmModal open={confirm === 'complete'} title={t('select.complete')} busy={busy}
-          body={<>{t('select.completeConfirm', { name: c.name })} {primarySel.quantity_kg < view.listing.quantity_kg && <b>{t('select.restRelisted', { qty: kg(view.listing.quantity_kg - primarySel.quantity_kg) })}</b>}</>}
-          onCancel={() => setConfirm(null)} onConfirm={() => run(() => api(`/api/listings/${listingId}/selection/complete`, { method: 'POST' }))} />
         <ConfirmModal open={confirm === 'decline'} title={t('select.decline')} busy={busy}
           body={sel.backup1 ? t('select.declineConfirm', { next: sel.backup1.label }) : t('select.declineNoBackup')}
           onCancel={() => setConfirm(null)} onConfirm={() => run(() => api(`/api/listings/${listingId}/selection/decline`, { method: 'POST' }))} />
       </div>
+      <EscrowPanel payment={view.payment} listingId={listingId} onChanged={() => { onChanged?.(); load() }} />
+      </>
     )
   }
 

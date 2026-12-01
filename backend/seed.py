@@ -21,7 +21,11 @@ from app import config
 from app.auth import hash_password
 from app.database import Base, SessionLocal, engine
 from app import models  # noqa: F401
-from app.models import Bid, Coupon, Listing, Message, Notification, Order, Product, Selection, User, utcnow
+from app.models import (
+    Bid, Coupon, Dispute, Listing, Message, Notification, Order, Payment, PaymentEvent, Product, Selection, User, WalletTxn,
+    utcnow,
+)
+from app.services.wallet import to_paise
 
 random.seed(7)
 
@@ -108,11 +112,39 @@ def main():
                             created_at=now - timedelta(hours=hours_ago)))
 
     def choose(l, rows):
-        """rows: (user, rank, status, ₹ per kg, kg[, hours ago completed])"""
+        """rows: (user, rank, status, ₹ per kg, kg[, hours ago completed]). Returns the primary selection."""
+        out = []
         for u, rank, status, price, qty, *done in rows:
-            db.add(Selection(listing_id=l.id, bidder_id=u.id, rank=rank, status=status, price_per_kg=price,
-                             quantity_kg=qty, completed_at=now - timedelta(hours=done[0]) if done else None,
-                             created_at=l.closes_at + timedelta(hours=1)))
+            sel = Selection(listing_id=l.id, bidder_id=u.id, rank=rank, status=status, price_per_kg=price,
+                            quantity_kg=qty, completed_at=now - timedelta(hours=done[0]) if done else None,
+                            created_at=l.closes_at + timedelta(hours=1))
+            db.add(sel)
+            out.append(sel)
+        db.flush()
+        return out[0]
+
+    def wallet_move(user, rupees, kind, text, hours_ago, pay=None):
+        """Mock wallet movement. Call in time order for each user so balance_after is right."""
+        user.wallet_paise = (user.wallet_paise or 0) + to_paise(rupees)
+        db.add(WalletTxn(user_id=user.id, kind=kind, amount_paise=to_paise(rupees), balance_after_paise=user.wallet_paise,
+                         note=text, payment_id=pay.id if pay else None, created_at=now - timedelta(hours=hours_ago)))
+
+    def escrow(l, sel, status, events, paid_h=None, settled_h=None, refund=0.0):
+        """Escrow record for a deal. events: (status, note, hours ago)."""
+        amount = to_paise(sel.price_per_kg * sel.quantity_kg)
+        released = 0 if status in ("AWAITING_PAYMENT", "PAYMENT_HELD", "DISPUTED") else amount - to_paise(refund)
+        paid = now - timedelta(hours=paid_h) if paid_h is not None else None
+        p = Payment(listing_id=l.id, selection_id=sel.id, buyer_id=sel.bidder_id, farmer_id=l.farmer_id,
+                    amount_paise=amount, status=status, paid_at=paid,
+                    release_at=paid + timedelta(hours=config.ESCROW_RELEASE_HOURS) if paid else None,
+                    released_paise=released, refunded_paise=to_paise(refund),
+                    settled_at=now - timedelta(hours=settled_h) if settled_h is not None else None,
+                    created_at=l.closes_at + timedelta(hours=1))
+        db.add(p)
+        db.flush()
+        for st, text, h in events:
+            db.add(PaymentEvent(payment_id=p.id, status=st, note=text, created_at=now - timedelta(hours=h)))
+        return p
 
     # ---------- Active auctions (only crops we have real photos for) ----------
     l = listing(lakshmi, "Tomato", 1200, 18, 30, "High Quality")
@@ -187,16 +219,19 @@ def main():
     # ---------- Deal in progress (primary + 2 backups) ----------
     onion_deal = l = listing(lakshmi, "Onion", 1800, 21, -30, "Average Quality", status="deal_pending", created_h_ago=100)
     bids(l, [(ravi1, 21, 1800), (priya, 23, 1000), (anil, 24, 1800), (ravi1, 23.5, 1800)])
-    choose(l, [(anil, "primary", "selected", 24, 1800), (ravi1, "backup1", "waiting", 23.5, 1800),
-               (priya, "backup2", "waiting", 23, 1000)])
-    note(anil, "You have been selected for Onion by Lakshmi Devi. The farmer will contact you.", "selected", l, 26)
+    onion_sel = choose(l, [(anil, "primary", "selected", 24, 1800), (ravi1, "backup1", "waiting", 23.5, 1800),
+                           (priya, "backup2", "waiting", 23, 1000)])
+    note(anil, "You have been selected for Onion by Lakshmi Devi: 1800 kg for ₹43,200.00. Pay from your wallet on the "
+         "listing page; the money is held safely until you confirm delivery.", "selected", l, 26)
+    note(lakshmi, "Anil Sharma paid ₹43,200 for your Onion. The money is held in escrow: please deliver the produce. "
+         "You receive it when the buyer confirms delivery, or automatically if they raise no problem.", "payment_held", l, 20)
     note(priya, "You are next in line for Onion by Lakshmi Devi if the original deal is declined.", "backup", l, 26)
     note(ravi1, "You are next in line for Onion by Lakshmi Devi if the original deal is declined.", "backup", l, 26)
 
     # ---------- Sold (full quantity) ----------
     sold_banana = l = listing(suresh, "Banana", 3000, 25, -120, status="sold", created_h_ago=150)
     bids(l, [(ravi1, 25, 3000), (anil, 26, 2000), (ravi1, 27.5, 3000)])
-    choose(l, [(ravi1, "primary", "completed", 27.5, 3000, 100)])
+    banana_sel = choose(l, [(ravi1, "primary", "completed", 27.5, 3000, 100)])
     note(ravi1, "Deal completed: 3000 kg of Banana from Suresh Patil. You can download the invoice from My Bids.",
          "completed", l, 100, read=True)
     # Suresh earned a 10% AgriMart coupon for this sale
@@ -208,7 +243,7 @@ def main():
     # ---------- Sold in part: 1000 of 1600 kg; the other 600 kg went back up for bidding ----------
     kavya_banana = l = listing(kavya, "Banana", 1600, 24, -60, "High Quality", status="sold", created_h_ago=110)
     bids(l, [(anil, 25, 800), (imran, 26, 1000)])
-    choose(l, [(imran, "primary", "completed", 26, 1000, 40)])
+    kavya_sel = choose(l, [(imran, "primary", "completed", 26, 1000, 40)])
     db.add(Coupon(user_id=kavya.id, code="KN10-DEMO8K", percent=config.REWARD_PERCENT, listing_id=l.id,
                   created_at=now - timedelta(hours=40)))
     note(imran, "Deal completed: 1000 kg of Banana from Kavya Reddy. You can download the invoice from My Bids.",
@@ -217,6 +252,92 @@ def main():
     bids(rest, [(ravi1, 25, 300)])
     note(kavya, "The other 600 kg of your Banana is open for bidding again.", "remainder", rest, 40)
     note(anil, "600 kg of Banana by Kavya Reddy is open for bidding again.", "remainder", rest, 40)
+
+    # ---------- More escrow examples ----------
+    # Waiting for payment: Imran was chosen for Suresh's potatoes 10 hours ago and has not paid yet.
+    potato_deal = l = listing(suresh, "Potato", 600, 15, -12, "Average Quality", status="deal_pending", created_h_ago=60)
+    bids(l, [(anil, 16.5, 600), (imran, 17, 600)])
+    potato_sel = choose(l, [(imran, "primary", "selected", 17, 600), (anil, "backup1", "waiting", 16.5, 600)])
+    note(imran, "You have been selected for Potato by Suresh Patil: 600 kg for ₹10,200.00. Pay from your wallet on the "
+         "listing page; the money is held safely until you confirm delivery.", "selected", l, 10)
+
+    # Disputed (the demo story): 100 kg onions for ₹5,000; the buyer says 10 kg were damaged. An admin decides.
+    disputed = l = listing(ramesh, "Onion", 100, 40, -80, "High Quality", status="deal_pending", created_h_ago=40)
+    bids(l, [(priya, 50, 100)])
+    disputed_sel = choose(l, [(priya, "primary", "selected", 50, 100)])
+    note(ramesh, "Priya Nair raised a problem about your Onion (damaged). The payment is on hold until an admin decides. "
+         "Add your side on the listing page.", "disputed", l, 20)
+    note(ramesh, "Priya Nair paid ₹5,000 for your Onion. The money is held in escrow: please deliver the produce.",
+         "payment_held", l, 60, read=True)
+
+    # Decided dispute (history): 400 kg potatoes, 20 kg short -> ₹280 back to the buyer, ₹5,320 to the farmer.
+    settled = l = listing(lakshmi, "Potato", 400, 13, -150, status="sold", created_h_ago=50)
+    bids(l, [(ravi2, 14, 400)])
+    settled_sel = choose(l, [(ravi2, "primary", "completed", 14, 400, 30)])
+    db.add(Coupon(user_id=lakshmi.id, code="KN10-DEMO9L", percent=config.REWARD_PERCENT, listing_id=l.id,
+                  created_at=now - timedelta(hours=30)))
+    note(lakshmi, "Dispute decided for Potato: Admin refunded ₹280 to the buyer and released ₹5,320 to the farmer.",
+         "dispute_resolved", l, 30)
+    note(ravi2, "Dispute decided for Potato: Admin refunded ₹280 to the buyer and released ₹5,320 to the farmer.",
+         "dispute_resolved", l, 30)
+
+    # ---------- Escrow records + mock wallets (each user's movements in time order) ----------
+    for u, start in ((ramesh, 5000), (lakshmi, 8000), (suresh, 3000), (anil, 250000), (ravi1, 150000), (ravi2, 20000),
+                     (priya, 60000), (mohan, 2000), (kavya, 10000), (imran, 120000)):
+        wallet_move(u, start, "deposit", "Added money", 300)
+
+    agreed = "Deal agreed: {q} kg at ₹{p:g} per kg."
+    pay_banana = escrow(sold_banana, banana_sel, "COMPLETED", [
+        ("AWAITING_PAYMENT", agreed.format(q=3000, p=27.5), 118),
+        ("PAYMENT_HELD", "₹82,500 paid by Ravi Kumar and held in escrow.", 110),
+        ("DELIVERED", "Ravi Kumar confirmed the produce was delivered as agreed.", 100),
+        ("COMPLETED", "₹82,500 released to Suresh Patil.", 100)], paid_h=110, settled_h=100)
+    wallet_move(ravi1, -82500, "escrow_pay", "Paid into escrow: Banana from Suresh Patil", 110, pay_banana)
+    wallet_move(suresh, 82500, "escrow_release", "Released from escrow: Banana sold to Ravi Kumar", 100, pay_banana)
+    wallet_move(suresh, -50000, "withdraw", "Withdrawn to bank (simulated)", 90)
+
+    pay_kavya = escrow(kavya_banana, kavya_sel, "COMPLETED", [
+        ("AWAITING_PAYMENT", agreed.format(q=1000, p=26), 58),
+        ("PAYMENT_HELD", "₹26,000 paid by Imran Khan and held in escrow.", 55),
+        ("DELIVERED", "Imran Khan confirmed the produce was delivered as agreed.", 40),
+        ("COMPLETED", "₹26,000 released to Kavya Reddy.", 40)], paid_h=55, settled_h=40)
+    wallet_move(imran, -26000, "escrow_pay", "Paid into escrow: Banana from Kavya Reddy", 55, pay_kavya)
+    wallet_move(kavya, 26000, "escrow_release", "Released from escrow: Banana sold to Imran Khan", 40, pay_kavya)
+
+    pay_settled = escrow(settled, settled_sel, "PARTIALLY_SETTLED", [
+        ("AWAITING_PAYMENT", agreed.format(q=400, p=14), 148),
+        ("PAYMENT_HELD", "₹5,600 paid by Ravi Shankar and held in escrow.", 140),
+        ("DISPUTED", "Ravi Shankar raised a problem: wrong quantity. The money is frozen.", 100),
+        ("DISPUTED", "Lakshmi Devi sent their side of the story.", 80),
+        ("PARTIALLY_SETTLED", "Admin refunded ₹280 to the buyer and released ₹5,320 to the farmer. "
+         "Note: 20 kg short on the weighbridge slip.", 30)], paid_h=140, settled_h=30, refund=280)
+    db.add(Dispute(payment_id=pay_settled.id, reason="wrong_quantity",
+                   description="The weighbridge slip shows 380 kg, not the 400 kg I paid for.",
+                   farmer_response="I weighed 400 kg at my farm; some bags may have lost weight on the road.",
+                   farmer_responded_at=now - timedelta(hours=80), status="resolved", outcome="partial",
+                   admin_note="20 kg short on the weighbridge slip.", resolved_at=now - timedelta(hours=30),
+                   created_at=now - timedelta(hours=100)))
+    wallet_move(ravi2, -5600, "escrow_pay", "Paid into escrow: Potato from Lakshmi Devi", 140, pay_settled)
+    wallet_move(ravi2, 280, "escrow_refund", "Refund from escrow: Potato from Lakshmi Devi", 30, pay_settled)
+    wallet_move(lakshmi, 5320, "escrow_release", "Released from escrow: Potato sold to Ravi Shankar", 30, pay_settled)
+
+    pay_dispute = escrow(disputed, disputed_sel, "DISPUTED", [
+        ("AWAITING_PAYMENT", agreed.format(q=100, p=50), 78),
+        ("PAYMENT_HELD", "₹5,000 paid by Priya Nair and held in escrow.", 60),
+        ("DISPUTED", "Priya Nair raised a problem: damaged. The money is frozen.", 20),
+        ("DISPUTED", "Ramesh Gowda sent their side of the story.", 12)], paid_h=60)
+    db.add(Dispute(payment_id=pay_dispute.id, reason="damaged",
+                   description="About 10 kg of the 100 kg onions were rotten and smelled bad when we opened the bags.",
+                   farmer_response="Only 2 or 3 kg had soft skins from the rain. The rest was fresh when I loaded it.",
+                   farmer_responded_at=now - timedelta(hours=12), created_at=now - timedelta(hours=20)))
+    wallet_move(priya, -5000, "escrow_pay", "Paid into escrow: Onion from Ramesh Gowda", 60, pay_dispute)
+
+    pay_onion = escrow(onion_deal, onion_sel, "PAYMENT_HELD", [
+        ("AWAITING_PAYMENT", agreed.format(q=1800, p=24), 26),
+        ("PAYMENT_HELD", "₹43,200 paid by Anil Sharma and held in escrow.", 20)], paid_h=20)
+    wallet_move(anil, -43200, "escrow_pay", "Paid into escrow: Onion from Lakshmi Devi", 20, pay_onion)
+
+    escrow(potato_deal, potato_sel, "AWAITING_PAYMENT", [("AWAITING_PAYMENT", agreed.format(q=600, p=17), 10)])
 
     # ---------- Deal chats ----------
     def chat(listing, buyer, lines):

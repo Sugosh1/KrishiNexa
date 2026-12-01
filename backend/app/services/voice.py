@@ -22,10 +22,12 @@ PAGES = {
     "agrimart": "AgriMart shop: seeds, fertilizers, equipment; Buy now",
     "rewards": "Rewards: the farmer's 10% AgriMart coupons",
     "my_listings": "My Listings: crops this user is selling",
-    "my_bids": "My Bids: auctions this user bid on and their status",
+    "my_bids": "My Bids: auctions this user bid on, their status and payment",
+    "wallet": "Wallet: mock balance (no real money); Add money and Withdraw; history of every movement",
+    "payments": "My payments: every deal payment held in escrow, as a buyer and as a farmer",
     "my_orders": "My Orders: AgriMart orders",
     "chats": "Chats with the farmer or the chosen buyer about a deal",
-    "admin": "Admin page (admin accounts only: users, listings, AgriMart products and orders)",
+    "admin": "Admin page (admin accounts only: users and bans, disputes, listings, AgriMart products and orders)",
 }
 
 _XY = {
@@ -122,11 +124,16 @@ How you work:
 - A bid has two parts: price per kg and how many kg the buyer wants (up to all the farmer is selling). Bidders
   are ranked by the total (price x kg), shown as the bar height in the graph. Fill both fields before bidding.
 - The 🌐 button at the top switches the website between English, Kannada and Hindi.
+- Payments use escrow (simulated with the wallet). When a farmer chooses a buyer (after bidding, or early with
+  "Accept current deal"), the buyer presses Pay on the listing page; the money is held. The farmer sees
+  "Receive shortly" and gets the money when the buyer presses Confirm delivery, or automatically after the waiting
+  time if the buyer raises no problem. The buyer can Raise a problem instead; then an admin decides.
 - If the request is unclear, ask one short question.
 
 Important actions need a clear yes from the user first: placing a bid, withdrawing a bid, cancelling a listing,
-Place order, Start Bidding (listing a crop), choosing a buyer (Confirm and get contact), Deal Declined, Mark deal
-as Completed, Confirm in a pop-up, and admin changes (Add product, Save changes, Remove, Delivered, Cancel).
+Place order, Start Bidding (listing a crop), choosing a buyer (Confirm and get contact), Accept current deal,
+Deal fell through, Pay, Confirm delivery, Submit complaint, Withdraw from the wallet, Confirm in a pop-up, and
+admin changes (Add product, Save changes, Remove, Delivered, Cancel, Ban, Unban, settling a dispute).
 Withdrawing a bid or cancelling a listing raises the person's spam rate: say so. Before them, read the details
 aloud (for a bid: crop, price per kg, kg and total; for an order: product, quantity, total, coupon), ask
 "Shall I go ahead?",

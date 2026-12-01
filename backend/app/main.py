@@ -14,7 +14,10 @@ from . import config
 from .database import SessionLocal, init_db
 from .models import User
 from .realtime import rooms
-from .routers import admin, chats, invoices, listings, notifications, prices, rewards, selections, shop, users, voice
+from .routers import (
+    admin, chats, invoices, listings, notifications, payments, prices, rewards, selections, shop, users, voice, wallet,
+)
+from .services.escrow import auto_release_due
 from .services.listings import close_expired
 
 log = logging.getLogger("krishinexa")
@@ -23,13 +26,17 @@ log = logging.getLogger("krishinexa")
 def _close_job():
     db = SessionLocal()
     try:
-        return close_expired(db)
+        closed = close_expired(db)
+        released = auto_release_due(db)  # escrow: held payments with no complaint go to the farmer
+        if released:
+            log.info("Escrow released for listings %s", released)
+        return closed
     finally:
         db.close()
 
 
 async def auto_close_loop():
-    """Background job: close listings at closes_at and notify the farmer."""
+    """Background job: close listings at closes_at (and notify the farmer); release escrow payments that are due."""
     while True:
         try:
             closed = await asyncio.to_thread(_close_job)
@@ -95,7 +102,7 @@ async def security_headers(request: Request, call_next):
 
 
 for r in (users.router, listings.router, selections.router, invoices.router, notifications.router, prices.router, shop.router,
-          rewards.router, chats.router, voice.router, admin.router):
+          rewards.router, chats.router, voice.router, wallet.router, payments.router, admin.router):
     app.include_router(r)
 
 config.UPLOAD_DIR.mkdir(parents=True, exist_ok=True)

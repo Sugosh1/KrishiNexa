@@ -102,7 +102,8 @@ def get_optional_user(token: str | None = Depends(request_token), db: DBSession 
     row = db.scalar(select(AuthSession).where(AuthSession.token_hash == _token_hash(token)))
     if not row or row.expires_at <= utcnow():
         return None
-    return db.get(User, row.user_id)
+    user = db.get(User, row.user_id)
+    return None if user is None or user.is_banned else user  # a banned account acts as signed out
 
 
 def get_current_user(acting: User | None = Depends(get_optional_user)) -> User:

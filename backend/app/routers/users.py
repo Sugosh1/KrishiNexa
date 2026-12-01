@@ -43,6 +43,7 @@ def user_out(db: DBSession, user: User) -> dict:
         "created_at": iso(user.created_at),
         "label": label_for_user(db, user.id),
         "spam": user_rates(db, user.id),
+        "wallet": round(user.wallet_paise / 100, 2),
     }
 
 
@@ -90,6 +91,9 @@ def log_in(body: LoginIn, request: Request, db: DBSession = Depends(get_db)):
     user = find_by_email(db, email)
     if not user or not check_password(body.password, user.password_hash):
         raise HTTPException(status_code=401, detail={"message": "Wrong email or password.", "code": "bad_login"})
+    if user.is_banned:  # only after the password check, so a ban does not reveal that the email exists
+        raise HTTPException(status_code=403, detail={
+            "message": f"This account has been banned by an admin. Reason: {user.ban_reason}", "code": "banned"})
     return {"token": start_session(db, user), "user": user_out(db, user)}
 
 

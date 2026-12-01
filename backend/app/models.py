@@ -27,6 +27,12 @@ class User(Base):
     email: Mapped[str] = mapped_column(String(120), unique=True)  # stored lower-case
     password_hash: Mapped[str] = mapped_column(String(200))
     is_admin: Mapped[bool] = mapped_column(Boolean, default=False)
+    # Mock wallet, in paise (₹1 = 100) so sums never drift. No real money.
+    wallet_paise: Mapped[int] = mapped_column(Integer, default=0)
+    # Banned by an admin: cannot sign in; reason shown on the sign-in screen and in the Admin page.
+    is_banned: Mapped[bool] = mapped_column(Boolean, default=False)
+    ban_reason: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    banned_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
@@ -93,7 +99,7 @@ class Selection(Base):
     listing_id: Mapped[int] = mapped_column(ForeignKey("listings.id", ondelete="CASCADE"), index=True)
     bidder_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
     rank: Mapped[str] = mapped_column(String(10))  # primary | backup1 | backup2
-    status: Mapped[str] = mapped_column(String(12))  # selected | declined | completed | waiting
+    status: Mapped[str] = mapped_column(String(12))  # selected | declined | completed | waiting | refunded
     # The bidder's offer when chosen (kept for the deal and the invoice).
     price_per_kg: Mapped[float] = mapped_column(Float)
     quantity_kg: Mapped[float] = mapped_column(Float)
@@ -175,6 +181,79 @@ class Message(Base):
     body: Mapped[str] = mapped_column(String(500))
     is_read: Mapped[bool] = mapped_column(Boolean, default=False)  # read by the other person
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class WalletTxn(Base):
+    """One wallet movement. amount_paise is + for money in, - for money out."""
+    __tablename__ = "wallet_txns"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    # deposit | withdraw | escrow_pay | escrow_release | escrow_refund
+    kind: Mapped[str] = mapped_column(String(20))
+    amount_paise: Mapped[int] = mapped_column(Integer)
+    balance_after_paise: Mapped[int] = mapped_column(Integer)
+    payment_id: Mapped[int | None] = mapped_column(ForeignKey("payments.id", ondelete="SET NULL"), nullable=True)
+    note: Mapped[str] = mapped_column(String(200), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class Payment(Base):
+    """Escrow for one deal (one chosen buyer of one listing). Simulated: money moves between mock wallets.
+
+    AWAITING_PAYMENT -> (buyer pays) PAYMENT_HELD -> COMPLETED (buyer confirms delivery, or nobody complains
+    before release_at). PAYMENT_HELD -> DISPUTED -> admin: COMPLETED | REFUNDED | PARTIALLY_SETTLED.
+    CANCELLED = the farmer said the deal fell through before the buyer paid."""
+    __tablename__ = "payments"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    listing_id: Mapped[int] = mapped_column(ForeignKey("listings.id", ondelete="CASCADE"), index=True)
+    selection_id: Mapped[int] = mapped_column(ForeignKey("selections.id", ondelete="CASCADE"), unique=True)
+    buyer_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    farmer_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    amount_paise: Mapped[int] = mapped_column(Integer)
+    status: Mapped[str] = mapped_column(String(20), default="AWAITING_PAYMENT", index=True)
+    paid_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    release_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)  # automatic release time
+    released_paise: Mapped[int] = mapped_column(Integer, default=0)  # to the farmer
+    refunded_paise: Mapped[int] = mapped_column(Integer, default=0)  # back to the buyer
+    settled_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+    listing: Mapped[Listing] = relationship()
+    selection: Mapped[Selection] = relationship()
+    buyer: Mapped[User] = relationship(foreign_keys=[buyer_id])
+    farmer: Mapped[User] = relationship(foreign_keys=[farmer_id])
+    events: Mapped[list["PaymentEvent"]] = relationship(order_by="PaymentEvent.id", cascade="all, delete-orphan")
+    dispute: Mapped["Dispute | None"] = relationship(back_populates="payment", uselist=False)
+
+
+class PaymentEvent(Base):
+    """Timeline of a payment ("View transaction")."""
+    __tablename__ = "payment_events"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    payment_id: Mapped[int] = mapped_column(ForeignKey("payments.id", ondelete="CASCADE"), index=True)
+    status: Mapped[str] = mapped_column(String(20))
+    note: Mapped[str] = mapped_column(String(300), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class Dispute(Base):
+    """Buyer's complaint about a held payment. Both sides can add photos; an admin decides."""
+    __tablename__ = "disputes"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    payment_id: Mapped[int] = mapped_column(ForeignKey("payments.id", ondelete="CASCADE"), unique=True)
+    reason: Mapped[str] = mapped_column(String(20))  # wrong_quantity | poor_quality | damaged | not_delivered | other
+    description: Mapped[str] = mapped_column(String(1000))
+    buyer_photos: Mapped[str] = mapped_column(String(1000), default="")  # newline-separated photo URLs
+    farmer_response: Mapped[str | None] = mapped_column(String(1000), nullable=True)
+    farmer_photos: Mapped[str] = mapped_column(String(1000), default="")
+    farmer_responded_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    status: Mapped[str] = mapped_column(String(10), default="open")  # open | resolved
+    outcome: Mapped[str | None] = mapped_column(String(10), nullable=True)  # release | refund | partial
+    admin_note: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+    payment: Mapped[Payment] = relationship(back_populates="dispute")
 
 
 Index("ix_messages_thread", Message.listing_id, Message.buyer_id, Message.id)

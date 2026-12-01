@@ -55,6 +55,10 @@ const STATUS_STYLE = {
   withdrawn: 'bg-gray-200 text-gray-700',
   placed: 'bg-harvest-400 text-soil-900', delivered: 'bg-leaf-700 text-white', order_cancelled: 'bg-gray-200 text-gray-700',
   available: 'bg-leaf-600 text-white', used: 'bg-gray-200 text-gray-700',
+  AWAITING_PAYMENT: 'bg-amber-50 text-amber-900 border border-amber-300', PAYMENT_HELD: 'bg-leaf-600 text-white',
+  DELIVERED: 'bg-leaf-100 text-leaf-800', COMPLETED: 'bg-leaf-700 text-white', DISPUTED: 'bg-red-600 text-white',
+  REFUNDED: 'bg-gray-200 text-gray-700', PARTIALLY_SETTLED: 'bg-harvest-400 text-soil-900', CANCELLED: 'bg-gray-200 text-gray-700',
+  banned: 'bg-red-700 text-white',
 }
 export function StatusPill({ status, label }) {
   return <span className={`chip ${STATUS_STYLE[status] || 'bg-gray-100'}`}>{label || t(`status.${status}`)}</span>

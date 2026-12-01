@@ -23,6 +23,8 @@ const loadCropPrice = () => import('./pages/CropPrice.jsx')
 const CropPrice = lazy(loadCropPrice)
 const AgriMart = lazy(() => import('./pages/AgriMart.jsx'))
 const Chats = lazy(() => import('./pages/Chats.jsx'))
+const Wallet = lazy(() => import('./pages/Wallet.jsx'))
+const Payments = lazy(() => import('./pages/Payments.jsx'))
 
 /** Pages about your own account: ask to sign in first. */
 export function RequireDetails({ children }) {
@@ -121,6 +123,8 @@ export default function App() {
           <Route path="/rewards" element={<Rewards />} />
           <Route path="/my-orders" element={<RequireDetails><MyOrders /></RequireDetails>} />
           <Route path="/chats" element={<RequireDetails><Chats /></RequireDetails>} />
+          <Route path="/wallet" element={<RequireDetails><Wallet /></RequireDetails>} />
+          <Route path="/payments" element={<RequireDetails><Payments /></RequireDetails>} />
           <Route path="/admin" element={<RequireAdmin><Admin /></RequireAdmin>} />
           <Route path="*" element={<NotFound />} />
         </Routes>

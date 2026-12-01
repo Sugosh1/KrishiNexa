@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session as DBSession, selectinload
 from .. import config
 from ..auth import get_current_user, get_optional_user
 from ..database import SessionLocal, get_db
-from ..models import Bid, Listing, Selection, User, utcnow
+from ..models import Bid, Listing, Payment, Selection, User, utcnow
 from ..ratelimit import RateLimiter
 from ..realtime import rooms
 from ..services.listings import (
@@ -28,7 +28,7 @@ _listing_locks: dict[int, threading.Lock] = defaultdict(threading.Lock)
 _locks_guard = threading.Lock()
 
 
-def _lock_for(listing_id: int) -> threading.Lock:
+def listing_lock(listing_id: int) -> threading.Lock:
     with _locks_guard:
         return _listing_locks[listing_id]
 
@@ -71,6 +71,10 @@ def public_config():
         "product_categories": config.PRODUCT_CATEGORIES,
         "max_order_quantity": config.MAX_ORDER_QUANTITY,
         "chat_message_max": config.CHAT_MESSAGE_MAX,
+        "escrow_release_hours": config.ESCROW_RELEASE_HOURS,
+        "dispute_reasons": config.DISPUTE_REASONS,
+        "dispute_max_photos": config.DISPUTE_MAX_PHOTOS,
+        "wallet_max_txn": config.WALLET_MAX_TXN,
         "password_min_length": config.PASSWORD_MIN_LENGTH,
         "session_in_url": config.SESSION_IN_URL,
     }
@@ -277,7 +281,7 @@ def cancel_listing(listing_id: int, user: User = Depends(get_current_user), db: 
     """The farmer cancels a listing before a buyer is chosen. This counts towards the farmer's spam rate,
     except closing a listing that ended with no bids."""
     close_expired(db)
-    with _lock_for(listing_id):
+    with listing_lock(listing_id):
         db.expire_all()
         listing = get_listing_or_404(db, listing_id)
         if listing.farmer_id != user.id:
@@ -323,7 +327,7 @@ def place_bid(listing_id: int, body: BidIn, user: User = Depends(get_current_use
 
     # Serialise bids per listing so two bids at the same moment are handled strictly in order.
     # (with_for_update also locks the row on PostgreSQL if several server processes are used.)
-    with _lock_for(listing_id):
+    with listing_lock(listing_id):
         db.expire_all()
         listing = _active_listing_for_bidder(db, listing_id, user)
         mine = [b for b in listing.bids if b.bidder_id == user.id]
@@ -364,7 +368,7 @@ def place_bid(listing_id: int, body: BidIn, user: User = Depends(get_current_use
 def withdraw_bid(listing_id: int, user: User = Depends(get_current_user), db: DBSession = Depends(get_db)):
     """Take back your offer while bidding is open. Counts towards your spam rate; you cannot bid here again."""
     close_expired(db)
-    with _lock_for(listing_id):
+    with listing_lock(listing_id):
         db.expire_all()
         listing = _active_listing_for_bidder(db, listing_id, user)
         if user.id not in offers(listing):
@@ -389,7 +393,7 @@ def _my_bid_status(listing: Listing, user_id: int) -> tuple[str, str | None]:
     if user_id not in offers(listing):
         return "withdrawn", None
     mine = [s for s in listing.selections if s.bidder_id == user_id]
-    active_mine = next((s for s in mine if s.status != "declined"), None)
+    active_mine = next((s for s in mine if s.status not in ("declined", "refunded")), None)
     if listing.status == "active":
         return ("leading" if leader_id(listing) == user_id else "outbid"), None
     if listing.status == "cancelled":
@@ -412,6 +416,9 @@ def my_bids(user: User = Depends(get_current_user), db: DBSession = Depends(get_
     if not listing_ids:
         return []
     listings = db.scalars(select(Listing).where(Listing.id.in_(listing_ids)).options(*_load_opts())).all()
+    pay_status = dict(db.execute(  # my escrow payment per listing (latest one that was not cancelled)
+        select(Payment.listing_id, Payment.status).where(Payment.buyer_id == user.id, Payment.status != "CANCELLED")
+        .order_by(Payment.id)).all())
     out = []
     for l, c in zip(listings, cards(db, listings)):
         mine = [b for b in l.bids if b.bidder_id == user.id]
@@ -427,6 +434,7 @@ def my_bids(user: User = Depends(get_current_user), db: DBSession = Depends(get_
             "my_status": status,
             "backup_rank": rank,
             "can_invoice": bool(sale and sale.bidder_id == user.id),
+            "payment_status": pay_status.get(l.id) if status in ("won", "lost") else None,
         })
     out.sort(key=lambda r: r["my_last_bid_at"], reverse=True)
     return out

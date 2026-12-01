@@ -93,9 +93,11 @@ class _Invoice(FPDF):
                   align="C")
 
 
-def build_invoice(listing: Listing, sale: Selection) -> bytes:
+def build_invoice(listing: Listing, sale: Selection, payment=None) -> bytes:
+    """`payment` (the escrow record) adds how the money was settled, e.g. a partial refund after a dispute."""
     farmer, buyer = listing.farmer, sale.bidder
     total = round(sale.price_per_kg * sale.quantity_kg, 2)
+    refunded = round(payment.refunded_paise / 100, 2) if payment else 0
     when = (sale.completed_at or sale.created_at).replace(tzinfo=timezone.utc).astimezone(IST)
 
     pdf = _Invoice(format="A4")
@@ -199,13 +201,18 @@ def build_invoice(listing: Listing, sale: Selection) -> bytes:
     pdf.cell(label_w, 7, "Subtotal", align="R")
     pdf.cell(value_w, 7, f"{_inr(total)}  ", align="R", new_x="LMARGIN", new_y="NEXT")
     pdf.set_x(pdf.l_margin + w - label_w - value_w)
+    if refunded:
+        pdf.cell(label_w, 7, "Refunded to buyer (dispute)", align="R")
+        pdf.cell(value_w, 7, f"- {_inr(refunded)}  ", align="R", new_x="LMARGIN", new_y="NEXT")
+        pdf.set_x(pdf.l_margin + w - label_w - value_w)
+    final = round(total - refunded, 2)
     pdf.set_fill_color(*LIGHT)
     pdf.set_font("noto", "B", 12)
-    pdf.cell(label_w, 10, "Total payable", align="R", fill=True)
-    pdf.cell(value_w, 10, f"{_inr(total)}  ", align="R", fill=True, new_x="LMARGIN", new_y="NEXT")
+    pdf.cell(label_w, 10, "Paid to farmer" if payment else "Total payable", align="R", fill=True)
+    pdf.cell(value_w, 10, f"{_inr(final)}  ", align="R", fill=True, new_x="LMARGIN", new_y="NEXT")
     pdf.ln(3)
     pdf.set_font("noto", size=9)
-    pdf.multi_cell(0, 5, f"Amount in words: {amount_in_words(total)}")
+    pdf.multi_cell(0, 5, f"Amount in words: {amount_in_words(final)}")
 
     # Notes
     pdf.ln(6)
@@ -214,7 +221,11 @@ def build_invoice(listing: Listing, sale: Selection) -> bytes:
     pdf.set_font("noto", size=8.5)
     pdf.set_text_color(*GREY)
     pdf.multi_cell(0, 4.5,
-                   "Price and quantity are as agreed in the KrishiNexa auction. Payment and delivery were arranged "
-                   f"directly between the farmer and the buyer; {config.APP_NAME} is the marketplace and is not a party "
-                   "to the sale. Taxes, if applicable, are not included in this invoice.")
+                   "Price and quantity are as agreed in the KrishiNexa auction. "
+                   + (f"The buyer paid through {config.APP_NAME} escrow (simulated, no real money): the money was held until "
+                      "delivery and then released to the farmer"
+                      + (", after an admin settled a dispute. " if refunded else ". ") if payment else
+                      "Payment and delivery were arranged directly between the farmer and the buyer. ")
+                   + f"{config.APP_NAME} is the marketplace and is not a party to the sale. "
+                   "Taxes, if applicable, are not included in this invoice.")
     return bytes(pdf.output())

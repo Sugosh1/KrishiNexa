@@ -1,19 +1,16 @@
-"""Winner selection after bidding closes. Only the listing owner can use these endpoints."""
+"""Choosing the buyer (after bidding, or early with "Accept current deal"). Only the listing owner can use these."""
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from .. import config
 from ..auth import get_current_user
 from ..database import get_db
-from ..models import Listing, Selection, User
+from ..models import Listing, Selection, User, utcnow
 from ..realtime import rooms
-from ..models import utcnow
-from ..services.listings import (
-    bidder_bars, card, close_expired, contact, current_selection, kg, live_payload, notify, open_remainder,
-)
-from ..services.rewards import issue_for_sale
+from ..services.escrow import event, open_payment, payment_for, payment_view, promote_next
+from ..services.listings import bidder_bars, card, close_expired, contact, current_selection, kg, live_payload, notify
 from ..services.spam import bidder_rates
-from .listings import get_listing_or_404, needs_reminder
+from .listings import get_listing_or_404, listing_lock, needs_reminder
 
 from sqlalchemy.orm import Session as DBSession, object_session
 
@@ -35,7 +32,7 @@ def selection_view(listing: Listing) -> dict:
     Candidates are ranked by total offer (₹ per kg × kg) and show each bidder's spam rate."""
     bars = bidder_bars(listing)
     current = current_selection(listing)
-    declined = {s.bidder_id for s in listing.selections if s.status == "declined"}
+    declined = {s.bidder_id for s in listing.selections if s.status in ("declined", "refunded")}
     rank_of = {s.bidder_id: s.rank for s in current.values()}
     spam = bidder_rates(object_session(listing), [b["bidder_id"] for b in bars])
     candidates = sorted(
@@ -62,6 +59,7 @@ def selection_view(listing: Listing) -> dict:
         "no_bids": not bars,
         "needs_reminder": needs_reminder(listing),
         "max_backups": config.MAX_BACKUPS,
+        "payment": (lambda p: payment_view(p, listing.farmer) if p else None)(payment_for(object_session(listing), listing)),
     }
 
 
@@ -75,43 +73,77 @@ class SelectIn(BaseModel):
     backup_bidder_ids: list[int] = Field(default_factory=list)
 
 
-@router.post("")
-def choose(listing_id: int, body: SelectIn, user: User = Depends(get_current_user), db: DBSession = Depends(get_db)):
-    listing = _owner_listing(db, listing_id, user)
-    if listing.status == "active":
-        raise HTTPException(status_code=400, detail="Bidding is still open. You can choose a buyer after it closes.")
-    if listing.status != "closed" or current_selection(listing):
-        raise HTTPException(status_code=400, detail="A buyer has already been chosen for this listing.")
+def select_buyers(db: DBSession, listing: Listing, primary_id: int, backup_ids: list[int]) -> None:
+    """Primary buyer + backups. The primary's escrow payment starts as AWAITING_PAYMENT."""
     offer_of = {b["bidder_id"]: b for b in bidder_bars(listing)}
-    bidders = set(offer_of)
-    declined = {s.bidder_id for s in listing.selections if s.status == "declined"}
-    chosen = [body.primary_bidder_id, *body.backup_bidder_ids]
-    if len(body.backup_bidder_ids) > config.MAX_BACKUPS:
+    out = {s.bidder_id for s in listing.selections if s.status in ("declined", "refunded")}
+    chosen = [primary_id, *backup_ids]
+    if len(backup_ids) > config.MAX_BACKUPS:
         raise HTTPException(status_code=400, detail=f"You can choose at most {config.MAX_BACKUPS} backup bidders.")
     if len(set(chosen)) != len(chosen):
         raise HTTPException(status_code=400, detail="Each bidder can be chosen only once.")
-    if any(b not in bidders for b in chosen):
+    if any(b not in offer_of for b in chosen):
         raise HTTPException(status_code=400, detail="You can only choose people who bid on this listing.")
-    if any(b in declined for b in chosen):
+    if any(b in out for b in chosen):
         raise HTTPException(status_code=400, detail="That bidder's deal was already declined.")
 
     farmer = listing.farmer.name
-    def pick(bidder_id: int, rank: str, status: str):
+    def pick(bidder_id: int, rank: str, status: str) -> Selection:
         o = offer_of[bidder_id]
-        db.add(Selection(listing_id=listing.id, bidder_id=bidder_id, rank=rank, status=status,
-                         price_per_kg=o["amount"], quantity_kg=o["quantity_kg"]))
+        sel = Selection(listing=listing, bidder_id=bidder_id, rank=rank, status=status,
+                        price_per_kg=o["amount"], quantity_kg=o["quantity_kg"])
+        db.add(sel)
+        return sel
 
-    pick(body.primary_bidder_id, "primary", "selected")
-    notify(db, body.primary_bidder_id,
-           f"You have been selected for {listing.crop_name} by {farmer}. The farmer will contact you.",
+    primary = pick(primary_id, "primary", "selected")
+    db.flush()
+    open_payment(db, listing, primary)
+    o = offer_of[primary_id]
+    notify(db, primary_id,
+           f"You have been selected for {listing.crop_name} by {farmer}: {kg(o['quantity_kg'])} kg for ₹{o['total']:,.2f}. "
+           "Pay from your wallet on the listing page; the money is held safely until you confirm delivery.",
            "selected", listing.id)
-    for i, bid_id in enumerate(body.backup_bidder_ids, start=1):
+    for i, bid_id in enumerate(backup_ids, start=1):
         pick(bid_id, f"backup{i}", "waiting")
         notify(db, bid_id,
                f"You are next in line for {listing.crop_name} by {farmer} if the original deal is declined.",
                "backup", listing.id)
     listing.status = "deal_pending"
+
+
+@router.post("")
+def choose(listing_id: int, body: SelectIn, user: User = Depends(get_current_user), db: DBSession = Depends(get_db)):
+    listing = _owner_listing(db, listing_id, user)
+    if listing.status == "active":
+        raise HTTPException(status_code=400, detail="Bidding is still open. Use \"Accept current deal\" to sell now.")
+    if listing.status != "closed" or current_selection(listing):
+        raise HTTPException(status_code=400, detail="A buyer has already been chosen for this listing.")
+    select_buyers(db, listing, body.primary_bidder_id, body.backup_bidder_ids)
     db.commit()
+    db.refresh(listing)
+    rooms.broadcast_threadsafe(listing.id, live_payload(listing))
+    return selection_view(listing)
+
+
+@router.post("/accept-now")
+def accept_now(listing_id: int, user: User = Depends(get_current_user), db: DBSession = Depends(get_db)):
+    """Farmer accepts the current top offer during live bidding: bidding ends now, the top bidder is the buyer
+    and the next two become backups (the same as choosing them after closing)."""
+    listing = _owner_listing(db, listing_id, user)
+    with listing_lock(listing.id):  # no bid can land between reading the ranking and closing
+        db.refresh(listing)
+        if listing.status != "active":
+            raise HTTPException(status_code=400, detail="Bidding has already ended for this listing.")
+        ranking = [b["bidder_id"] for b in sorted(bidder_bars(listing), key=lambda b: (-b["total"], b["last_bid_at"]))]
+        if not ranking:
+            raise HTTPException(status_code=400, detail="There are no bids to accept yet.")
+        listing.closes_at = utcnow()
+        listing.status = "closed"
+        select_buyers(db, listing, ranking[0], ranking[1:1 + config.MAX_BACKUPS])
+        for uid in ranking[1 + config.MAX_BACKUPS:]:
+            notify(db, uid, f"{listing.farmer.name} accepted another offer for {listing.crop_name}. Bidding has ended.",
+                   "lost", listing.id)
+        db.commit()
     db.refresh(listing)
     rooms.broadcast_threadsafe(listing.id, live_payload(listing))
     return selection_view(listing)
@@ -119,53 +151,24 @@ def choose(listing_id: int, body: SelectIn, user: User = Depends(get_current_use
 
 @router.post("/decline")
 def deal_declined(listing_id: int, user: User = Depends(get_current_user), db: DBSession = Depends(get_db)):
-    """Primary deal fell through: Backup #1 becomes primary, Backup #2 becomes Backup #1."""
+    """The deal fell through before the buyer paid: Backup #1 becomes the buyer, Backup #2 becomes Backup #1."""
     listing = _owner_listing(db, listing_id, user)
     current = current_selection(listing)
     primary = current.get("primary")
     if listing.status != "deal_pending" or not primary or primary.status != "selected":
         raise HTTPException(status_code=400, detail="There is no open deal to decline.")
+    p = payment_for(db, listing)
+    if p is not None and p.status != "AWAITING_PAYMENT":
+        raise HTTPException(status_code=400, detail="The buyer has already paid. If something is wrong, the buyer can "
+                            "raise a problem and an admin will decide.")
+    if p is not None:
+        p.status = "CANCELLED"
+        event(p, "CANCELLED", f"{listing.farmer.name} said the deal fell through before payment.")
     primary.status = "declined"
     notify(db, primary.bidder_id, f"The deal for {listing.crop_name} by {listing.farmer.name} was declined.",
            "declined", listing.id)
-
-    b1, b2 = current.get("backup1"), current.get("backup2")
-    if b1:
-        b1.rank, b1.status = "primary", "selected"
-        notify(db, b1.bidder_id,
-               f"You have been selected for {listing.crop_name} by {listing.farmer.name}. The farmer will contact you.",
-               "selected", listing.id)
-        if b2:
-            b2.rank = "backup1"
-            notify(db, b2.bidder_id,
-                   f"You are now Backup #1 for {listing.crop_name} by {listing.farmer.name}.", "backup", listing.id)
-    else:
-        listing.status = "closed"  # no backups left: the farmer can pick again from the remaining bidders
+    promote_next(db, listing, {k: v for k, v in current.items() if k != "primary"}, "the earlier deal fell through")
     db.commit()
     db.refresh(listing)
     rooms.broadcast_threadsafe(listing.id, live_payload(listing))
     return selection_view(listing)
-
-
-@router.post("/complete")
-def deal_completed(listing_id: int, user: User = Depends(get_current_user), db: DBSession = Depends(get_db)):
-    listing = _owner_listing(db, listing_id, user)
-    current = current_selection(listing)
-    primary = current.get("primary")
-    if listing.status != "deal_pending" or not primary or primary.status != "selected":
-        raise HTTPException(status_code=400, detail="There is no open deal to complete.")
-    primary.status, primary.completed_at = "completed", utcnow()
-    listing.status = "sold"
-    issue_for_sale(db, listing)  # the farmer's 10% AgriMart reward coupon
-    notify(db, primary.bidder_id,
-           f"Deal completed: {kg(primary.quantity_kg)} kg of {listing.crop_name} from {listing.farmer.name}. "
-           "You can download the invoice from My Bids.", "completed", listing.id)
-    for rank in ("backup1", "backup2"):
-        if rank in current:
-            notify(db, current[rank].bidder_id,
-                   f"{listing.crop_name} by {listing.farmer.name} was sold to another buyer.", "lost", listing.id)
-    rest = open_remainder(db, listing, primary.quantity_kg)  # unsold kg go back up for bidding
-    db.commit()
-    db.refresh(listing)
-    rooms.broadcast_threadsafe(listing.id, live_payload(listing))
-    return {**selection_view(listing), "remainder_id": rest.id if rest else None}

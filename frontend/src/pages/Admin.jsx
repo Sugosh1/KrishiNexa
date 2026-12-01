@@ -8,11 +8,12 @@ import { useFetch } from '../hooks/useData.js'
 import { t, tName } from '../i18n/index.js'
 import { dateOnly, dateTime, kg, perKg, rupees } from '../lib/format.js'
 import { orderStatus } from './MyOrders.jsx'
+import { DisputeDetails } from '../components/EscrowPanel.jsx'
 
 const LABELS = ['Farmer', 'Bidder', 'Both', 'Registered only']
-const TABS = ['users', 'overview', 'listings', 'products', 'orders']
+const TABS = ['users', 'disputes', 'overview', 'listings', 'products', 'orders']
 
-/** Admin page. Open to everyone for now (prototype); access control will be added later. */
+/** Admin page (admin accounts only): users and bans, escrow disputes, listings, stats and AgriMart. */
 export default function Admin() {
   const stats = useFetch('/api/admin/stats')
   const [params, setParams] = useSearchParams()
@@ -30,11 +31,12 @@ export default function Admin() {
         {TABS.map((k) => (
           <button key={k} role="tab" aria-selected={tab === k} onClick={() => setTab(k)}
             className={`btn-sm rounded-full px-4 font-semibold whitespace-nowrap ${tab === k ? 'bg-leaf-700 text-white' : 'bg-white border border-soil-200'}`}>
-            {t(`admin.tab.${k}`)}
+            {t(`admin.tab.${k}`)}{k === 'disputes' && stats.data.open_disputes > 0 && <span className="ml-1 chip bg-red-600 text-white">{stats.data.open_disputes}</span>}
           </button>
         ))}
       </div>
-      {tab === 'users' && <UsersTable />}
+      {tab === 'users' && <UsersTable onChange={stats.reload} />}
+      {tab === 'disputes' && <DisputesAdmin onChange={stats.reload} />}
       {tab === 'overview' && <Overview s={stats.data} />}
       {tab === 'listings' && <ListingsTable />}
       {tab === 'products' && <ProductsAdmin onChange={stats.reload} />}
@@ -65,6 +67,9 @@ function Overview({ s }) {
         <StatCard label={t('admin.products')} value={s.products} />
         <StatCard label={t('admin.orders')} value={s.orders} tone="harvest" />
         <StatCard label={t('admin.coupons')} value={`${s.coupons_issued} / ${s.coupons_used}`} tone="soil" />
+        <StatCard label={t('admin.openDisputes')} value={s.open_disputes} tone="harvest" />
+        <StatCard label={t('admin.heldInEscrow')} value={rupees(s.held_in_escrow)} />
+        <StatCard label={t('admin.bannedUsers')} value={s.banned_users} tone="soil" />
       </div>
       <div className="grid md:grid-cols-3 gap-4">
         <div className="card p-4">
@@ -101,7 +106,7 @@ function TopList({ title, rows, unit }) {
   )
 }
 
-function UsersTable() {
+function UsersTable({ onChange }) {
   const [q, setQ] = useState('')
   const [label, setLabel] = useState('')
   const [deb, setDeb] = useState('')
@@ -110,6 +115,12 @@ function UsersTable() {
   if (deb) params.set('q', deb)
   if (label) params.set('label', label)
   const { data, loading, error, reload } = useFetch(`/api/admin/users?${params}`)
+  const [banning, setBanning] = useState(null)
+  const [unbanError, setUnbanError] = useState(null)
+  const unban = async (u) => {
+    setUnbanError(null)
+    try { await api(`/api/admin/users/${u.id}/unban`, { method: 'POST' }); reload(); onChange?.() } catch (e) { setUnbanError(e.message) }
+  }
 
   return (
     <div className="space-y-3">
@@ -123,10 +134,17 @@ function UsersTable() {
         </label>
       </div>
       {loading ? <Loading /> : error ? <ErrorState error={error} onRetry={reload} /> : !data.length ? <EmptyState icon="👥" title={t('admin.noUsers')} /> : (
-        <Table head={[t('profile.name'), t('auth.email'), t('profile.phone'), t('profile.location'), t('admin.label'), t('admin.listingsCol'), t('admin.bidsCol'), t('admin.spamBidder'), t('admin.spamFarmer'), t('admin.joined')]}>
+        <Table head={[t('profile.name'), t('admin.action'), t('auth.email'), t('profile.phone'), t('profile.location'), t('admin.label'), t('admin.listingsCol'), t('admin.bidsCol'), t('admin.spamBidder'), t('admin.spamFarmer'), t('wallet.title'), t('admin.joined')]}>
           {data.map((u) => (
-            <tr key={u.id}>
-              <td className="font-semibold">{u.name} {u.is_admin && <span className="chip bg-harvest-400 text-soil-900 ml-1">{t('nav.admin')}</span>}</td>
+            <tr key={u.id} className={u.is_banned ? 'bg-red-50' : ''}>
+              <td className="font-semibold">{u.name} {u.is_admin && <span className="chip bg-harvest-400 text-soil-900 ml-1">{t('nav.admin')}</span>}
+                {u.is_banned && <><StatusPill status="banned" label={t('admin.banned')} /><p className="text-xs text-red-800 font-normal max-w-[14rem]">{u.ban_reason}</p></>}
+              </td>
+              <td className="whitespace-nowrap">
+                {u.is_admin ? '—' : u.is_banned
+                  ? <button className="btn-outline btn-sm" onClick={() => unban(u)} data-confirm={`unban ${u.name}`}>{t('admin.unban')}</button>
+                  : <button className="btn-danger btn-sm" onClick={() => setBanning(u)}>🚫 {t('admin.ban')}</button>}
+              </td>
               <td className="whitespace-nowrap">{u.email}</td>
               <td className="whitespace-nowrap">{u.phone}</td>
               <td className="min-w-[12rem]">{u.location}</td>
@@ -135,12 +153,132 @@ function UsersTable() {
               <td className="text-center">{u.bids}</td>
               <td className="text-center whitespace-nowrap">{u.spam_bidder != null ? `${u.spam_bidder}%` : '—'}</td>
               <td className="text-center whitespace-nowrap">{u.spam_farmer != null ? `${u.spam_farmer}%` : '—'}</td>
+              <td className="text-right whitespace-nowrap">{rupees(u.wallet)}</td>
               <td className="whitespace-nowrap">{dateOnly(u.joined)}</td>
             </tr>
           ))}
         </Table>
       )}
+      {unbanError && <Notice kind="error">{unbanError}</Notice>}
+      <BanModal user={banning} onClose={() => setBanning(null)} onDone={() => { setBanning(null); reload(); onChange?.() }} />
     </div>
+  )
+}
+
+/** Ban: block sign-in, cancel live listings, withdraw live bids. A reason is required. */
+function BanModal({ user, onClose, onDone }) {
+  const [reason, setReason] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState(null)
+  useEffect(() => { setReason(''); setError(null) }, [user])
+  const ban = async (e) => {
+    e.preventDefault()
+    if (reason.trim().length < 5) { setError(t('admin.banReasonError')); return }
+    setBusy(true); setError(null)
+    try { await api(`/api/admin/users/${user.id}/ban`, { method: 'POST', body: { reason: reason.trim() } }); onDone() } catch (err) { setError(err.message) } finally { setBusy(false) }
+  }
+  return (
+    <Modal open={Boolean(user)} onClose={onClose} title={user ? t('admin.banTitle', { name: user.name }) : ''}>
+      <form onSubmit={ban} className="space-y-4" noValidate>
+        <p className="text-soil-700">{t('admin.banEffects')}</p>
+        <Field label={t('admin.banReason')} htmlFor="banreason" error={error} required>
+          <textarea id="banreason" rows={3} className="input" maxLength={300} value={reason} onChange={(e) => setReason(e.target.value)} />
+        </Field>
+        <div className="flex gap-3 justify-end">
+          <button type="button" className="btn-ghost" onClick={onClose}>{t('common.cancel')}</button>
+          <button className="btn-danger" disabled={busy} data-confirm="ban this user">{busy && <Spinner className="h-5 w-5" />} 🚫 {t('admin.ban')}</button>
+        </div>
+      </form>
+    </Modal>
+  )
+}
+
+/** Escrow disputes: read both sides, then release, refund or split the held money. */
+function DisputesAdmin({ onChange }) {
+  const { data, loading, error, reload } = useFetch('/api/admin/disputes')
+  if (loading) return <Loading />
+  if (error) return <ErrorState error={error} onRetry={reload} />
+  if (!data.length) return <EmptyState icon="⚖️" title={t('admin.noDisputes')} />
+  return (
+    <div className="space-y-4">
+      {data.map((p) => <DisputeCard key={p.id} p={p} onDone={() => { reload(); onChange?.() }} />)}
+    </div>
+  )
+}
+
+function DisputeCard({ p, onDone }) {
+  const d = p.dispute
+  const open = d.status === 'open'
+  const [outcome, setOutcome] = useState(null)
+  const [refund, setRefund] = useState('')
+  const [note, setNote] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState(null)
+  const [showLog, setShowLog] = useState(false)
+  const refundN = Number(refund) || 0
+  const decide = async () => {
+    setBusy(true); setError(null)
+    try {
+      await api(`/api/admin/disputes/${d.id}/resolve`, { method: 'POST', body: { outcome, refund_amount: outcome === 'partial' ? refundN : 0, note } })
+      setOutcome(null); onDone()
+    } catch (e) { setError(e.message) } finally { setBusy(false) }
+  }
+  const party = (title, c) => (
+    <div className="rounded-xl bg-soil-50 p-3 text-sm">
+      <p className="text-xs uppercase tracking-wide text-soil-600">{title}</p>
+      <p className="font-bold">{c.name}</p><p>📞 {c.phone}</p><p className="truncate">✉️ {c.email}</p>
+    </div>
+  )
+  return (
+    <article className={`card p-5 space-y-3 ${open ? 'border-2 border-red-200' : ''}`}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="text-lg font-bold">{tName('crop', p.crop_name)} · {perKg(p.price_per_kg)} × {kg(p.quantity_kg)} = {rupees(p.amount)}</h3>
+        <StatusPill status={p.status} label={t(`escrow.status.${p.status}`)} />
+      </div>
+      <p className="text-sm text-soil-600">{t('admin.disputeOpened', { when: dateTime(d.created_at) })} · <Link to={`/listings/${p.listing_id}`} className="underline">{t('admin.openListing')}</Link></p>
+      <div className="grid sm:grid-cols-2 gap-3">{party(t('admin.buyer'), p.buyer_contact)}{party(t('admin.farmer'), p.farmer_contact)}</div>
+      <DisputeDetails d={d} />
+      {!open && <p className="text-sm">{t('escrow.refundedToBuyer')}: <b>{rupees(p.refunded)}</b> · {t('escrow.releasedToFarmer')}: <b>{rupees(p.released)}</b></p>}
+      <button type="button" className="btn-ghost btn-sm" onClick={() => setShowLog((v) => !v)}>{showLog ? '▲' : '▼'} {t('escrow.viewTransaction')}</button>
+      {showLog && (
+        <ol className="border-l-4 border-leaf-200 pl-4 space-y-1 text-sm">
+          {p.events.map((e, i) => <li key={i}><b>{t(`escrow.status.${e.status}`)}</b> · {dateTime(e.at)} · {e.note}</li>)}
+        </ol>
+      )}
+      {open && (
+        <div className="grid sm:grid-cols-3 gap-2">
+          <button className="btn-primary btn-sm" onClick={() => setOutcome('release')}>✅ {t('admin.releaseFull')}</button>
+          <button className="btn-danger btn-sm" onClick={() => setOutcome('refund')}>↩️ {t('admin.refundFull')}</button>
+          <button className="btn-accent btn-sm" onClick={() => setOutcome('partial')}>⚖️ {t('admin.partial')}</button>
+        </div>
+      )}
+      <Modal open={Boolean(outcome)} onClose={() => setOutcome(null)} title={outcome ? t(`admin.${outcome === 'release' ? 'releaseFull' : outcome === 'refund' ? 'refundFull' : 'partial'}`) : ''}>
+        <div className="space-y-4">
+          {outcome === 'release' && <p>{t('admin.releaseConfirm', { amount: rupees(p.amount), name: p.farmer.name })}</p>}
+          {outcome === 'refund' && <p>{t('admin.refundConfirm', { amount: rupees(p.amount), name: p.buyer.name })}</p>}
+          {outcome === 'partial' && (
+            <>
+              <Field label={t('admin.refundAmount', { max: rupees(p.amount) })} htmlFor={`refund-${d.id}`}>
+                <input id={`refund-${d.id}`} className="input" inputMode="decimal" value={refund} onChange={(e) => setRefund(e.target.value.replace(/[^\d.]/g, ''))} />
+              </Field>
+              <dl className="rounded-xl bg-soil-50 divide-y divide-soil-100 text-sm">
+                <div className="flex justify-between px-3 py-2"><dt>{t('escrow.original')}</dt><dd className="font-bold">{rupees(p.amount)}</dd></div>
+                <div className="flex justify-between px-3 py-2"><dt>{t('escrow.refundedToBuyer')}</dt><dd className="font-bold">{rupees(refundN)}</dd></div>
+                <div className="flex justify-between px-3 py-2"><dt>{t('escrow.releasedToFarmer')}</dt><dd className="font-bold">{rupees(Math.max(0, p.amount - refundN))}</dd></div>
+              </dl>
+            </>
+          )}
+          <Field label={t('admin.decisionNote')} htmlFor={`note-${d.id}`}>
+            <input id={`note-${d.id}`} className="input" maxLength={500} value={note} onChange={(e) => setNote(e.target.value)} />
+          </Field>
+          {error && <Notice kind="error">{error}</Notice>}
+          <div className="flex gap-3 justify-end">
+            <button className="btn-ghost" onClick={() => setOutcome(null)}>{t('common.cancel')}</button>
+            <button className="btn-primary" disabled={busy} onClick={decide} data-confirm="settle this dispute">{busy && <Spinner className="h-5 w-5 text-white" />} {t('common.confirm')}</button>
+          </div>
+        </div>
+      </Modal>
+    </article>
   )
 }
 

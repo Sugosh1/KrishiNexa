@@ -7,7 +7,7 @@
 export const PAGE_ROUTES = {
   home: '/', all_auctions: '/auctions', sell: '/sell', crop_prices: '/prices', agrimart: '/shop',
   rewards: '/rewards', my_listings: '/my-listings', my_bids: '/my-bids', my_orders: '/my-orders',
-  chats: '/chats', admin: '/admin',
+  chats: '/chats', admin: '/admin', wallet: '/wallet', payments: '/payments',
 }
 
 const CLICKABLE = 'a[href],button,input,select,textarea,summary,label,[role=button],[role=tab],[role=link],[role=checkbox],[role=radio],[role=option],[tabindex]:not([tabindex="-1"])'

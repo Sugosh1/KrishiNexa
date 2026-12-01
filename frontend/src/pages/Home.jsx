@@ -1,6 +1,6 @@
 import { useEffect } from 'react'
 import { Link, useLocation } from 'react-router-dom'
-import LiveAuctions from '../components/LiveAuctions.jsx'
+import LiveAuctions, { MyBidsRow } from '../components/LiveAuctions.jsx'
 import { t } from '../i18n/index.js'
 
 export default function Home() {
@@ -39,6 +39,11 @@ export default function Home() {
       {/* 2. Live auctions: only the All Crops row; crop rows are on the View All page */}
       <section id="auctions" className="scroll-mt-20">
         <LiveAuctions />
+      </section>
+
+      {/* 3. My Bids: everything I have bid on, right under All Crops */}
+      <section id="my-bids" className="scroll-mt-20">
+        <MyBidsRow />
       </section>
     </div>
   )

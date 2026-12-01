@@ -4,10 +4,11 @@ import { api } from '../api.js'
 import BidGraph, { BidHistory, SpamChip } from '../components/BidGraph.jsx'
 import BidPanel from '../components/BidPanel.jsx'
 import Countdown from '../components/Countdown.jsx'
+import EscrowPanel from '../components/EscrowPanel.jsx'
 import Icon from '../components/Icon.jsx'
 import InvoiceButton from '../components/InvoiceButton.jsx'
 import SelectionPanel from '../components/SelectionPanel.jsx'
-import { ErrorState, Loading, Notice, QualityBadge, Spinner, StatusPill } from '../components/ui.jsx'
+import { ErrorState, Loading, Modal, Notice, QualityBadge, Spinner, StatusPill } from '../components/ui.jsx'
 import { useIdentity } from '../context/IdentityContext.jsx'
 import { useLiveListing } from '../hooks/useLiveListing.js'
 import { t, tName } from '../i18n/index.js'
@@ -24,6 +25,14 @@ function useBidderSpam(listingId, enabled, bars) {
   return spam
 }
 
+/** The chosen buyer's escrow payment (404 = not my deal). Reloaded whenever the live listing changes. */
+function useMyPayment(listingId, enabled, live) {
+  const [payment, setPayment] = useState(null)
+  const load = () => api(`/api/listings/${listingId}/payment`).then(setPayment).catch(() => setPayment(null))
+  useEffect(() => { if (enabled) load(); else setPayment(null) }, [listingId, enabled, live]) // eslint-disable-line react-hooks/exhaustive-deps
+  return [payment, setPayment]
+}
+
 /** One page for both roles: the seller's live view of their own listing, and the buyer's bidding page. */
 export default function ListingPage() {
   const { id } = useParams()
@@ -31,6 +40,7 @@ export default function ListingPage() {
   const { user, refreshMe } = useIdentity()
   const { listing, live, setLive, loading, error, reload, mode } = useLiveListing(id)
   const spam = useBidderSpam(id, Boolean(listing?.is_owner), live?.bars || [])
+  const [payment, setPayment] = useMyPayment(id, Boolean(user && listing?.my_chat?.open), live) // only the chosen buyer has a payment
 
   if (loading && !listing) return <Loading />
   if (error && !listing) return <ErrorState error={error} onRetry={reload} />
@@ -101,6 +111,7 @@ export default function ListingPage() {
                 <h2 className="text-xl font-bold">{t('listing.ownerLive')}</h2>
                 <p className="text-soil-700">{t('listing.ownerCannotBid')}</p>
                 <p className="text-soil-700">{t('listing.ownerWhenClosed')}</p>
+                {bars.length > 0 && <AcceptNow listing={l} top={bars.find((b) => b.is_top)} onDone={reload} />}
                 <CancelListing listing={l} hasBids={bars.length > 0} onDone={() => { reload(); refreshMe() }} />
               </div>
             ) : (
@@ -115,6 +126,8 @@ export default function ListingPage() {
           ) : isActive ? (
             <BidPanel listing={l} live={live} onPlaced={(payload) => setLive(payload)} onWithdrawn={reload} />
           ) : (
+            <>
+            {payment && <EscrowPanel payment={payment} listingId={l.id} onChanged={(p) => { setPayment(p); reload() }} />}
             <div className="card p-5 space-y-2">
               <h2 className="text-xl font-bold">{t('listing.closedTitle')}</h2>
               {!l.my_chat?.open && <p className="text-soil-700">{t('listing.closedBuyer')}</p>}
@@ -126,6 +139,7 @@ export default function ListingPage() {
               {myBar && <p>{t('bid.yourOffer', { amount: perKg(myBar.amount), qty: kg(myBar.quantity_kg), total: rupees(myBar.total) })} <Link to="/my-bids" className="underline text-leaf-800 font-semibold">{t('user.myBids')}</Link></p>}
               {l.can_invoice && <InvoiceButton listingId={l.id} className="btn-outline w-full" />}
             </div>
+            </>
           )}
         </aside>
       </div>
@@ -164,6 +178,33 @@ function CancelListing({ listing, hasBids, onDone }) {
         </button>
         <button className="btn-outline btn-sm" onClick={() => setAsk(false)}>{t('listing.cancelNo')}</button>
       </div>
+    </div>
+  )
+}
+
+/** Farmer, during live bidding: accept the current top offer now. Bidding ends and the deal starts at once. */
+function AcceptNow({ listing, top, onDone }) {
+  const [ask, setAsk] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState(null)
+  const accept = async () => {
+    setBusy(true); setError(null)
+    try { await api(`/api/listings/${listing.id}/selection/accept-now`, { method: 'POST' }); setAsk(false); onDone?.() } catch (e) { setError(e.message) } finally { setBusy(false) }
+  }
+  return (
+    <div className="pt-1">
+      <button className="btn-primary w-full" onClick={() => setAsk(true)}>🤝 {t('accept.button')}</button>
+      <Modal open={ask} onClose={() => setAsk(false)} title={t('accept.title')}>
+        {top && <p className="text-lg font-bold">{top.label}: {perKg(top.amount)} × {kg(top.quantity_kg)} = {rupees(top.total)}</p>}
+        <p className="mt-2 text-soil-700">{t('accept.body')}</p>
+        {error && <Notice kind="error">{error}</Notice>}
+        <div className="flex gap-3 justify-end mt-5">
+          <button className="btn-ghost" onClick={() => setAsk(false)}>{t('common.cancel')}</button>
+          <button className="btn-primary" onClick={accept} disabled={busy} data-confirm="accept the current deal and end bidding">
+            {busy && <Spinner className="h-5 w-5 text-white" />} {t('accept.yes')}
+          </button>
+        </div>
+      </Modal>
     </div>
   )
 }

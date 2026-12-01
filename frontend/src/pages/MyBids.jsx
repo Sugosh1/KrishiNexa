@@ -30,6 +30,11 @@ export default function MyBids() {
                 </span>
               </div>
               <CropCard listing={b} className="w-full" />
+              {b.payment_status && (
+                <Link to={`/listings/${b.id}`} className={`${b.payment_status === 'AWAITING_PAYMENT' || b.payment_status === 'PAYMENT_HELD' ? 'btn-accent' : 'btn-ghost border border-soil-200'} btn-sm w-full`}>
+                  🔒 {b.payment_status === 'AWAITING_PAYMENT' ? t('escrow.payNowShort') : b.payment_status === 'PAYMENT_HELD' ? t('escrow.confirmOrProblem') : t(`escrow.status.${b.payment_status}`)}
+                </Link>
+              )}
               {b.my_status === 'won' && (
                 <Link to={`/chats?listing=${b.id}&buyer=${user.id}`} className="btn-outline btn-sm w-full"><Icon name="chat" /> {t('chat.withFarmer')}</Link>
               )}

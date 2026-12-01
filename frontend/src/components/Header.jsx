@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { APP_NAME } from '../config.js'
+import { rupees } from '../lib/format.js'
 import { useIdentity } from '../context/IdentityContext.jsx'
 import { t } from '../i18n/index.js'
 import ChatButton from './ChatButton.jsx'
@@ -56,8 +57,9 @@ export default function Header() {
                     <p className="font-bold truncate">{user.name}</p>
                     <p className="text-sm text-soil-600 truncate">{user.email}</p>
                     <p className="text-sm text-soil-600">{t(`label.${user.label}`)}</p>
+                    <p className="text-sm font-semibold text-leaf-800">👛 {rupees(user.wallet ?? 0)}</p>
                   </div>
-                  {[{ to: '/my-listings', label: t('user.myListings') }, { to: '/my-bids', label: t('user.myBids') }, { to: '/my-orders', label: t('user.myOrders') }, { to: '/chats', label: t('user.chats') }, { to: '/rewards', label: t('nav.rewards') }].map((l) => (
+                  {[{ to: '/my-listings', label: t('user.myListings') }, { to: '/my-bids', label: t('user.myBids') }, { to: '/wallet', label: t('wallet.title') }, { to: '/payments', label: t('payments.title') }, { to: '/my-orders', label: t('user.myOrders') }, { to: '/chats', label: t('user.chats') }, { to: '/rewards', label: t('nav.rewards') }].map((l) => (
                     <Link key={l.to} to={l.to} onClick={() => setUserOpen(false)} className="block px-4 py-3 font-medium hover:bg-leaf-50">{l.label}</Link>
                   ))}
                   <button className="w-full text-left px-4 py-3 font-semibold text-red-700 hover:bg-red-50 border-t border-soil-100" onClick={() => { setUserOpen(false); signOut() }}>
