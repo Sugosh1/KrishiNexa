@@ -48,7 +48,9 @@ DEMO_ACCOUNTS = [
 
 def admin_login() -> tuple[str, str]:
     """The admin account. Set ADMIN_EMAIL / ADMIN_PASSWORD in .env before seeding a site others can reach."""
-    return (os.getenv("ADMIN_EMAIL", "admin.kndemo@gmail.com").strip().lower(), os.getenv("ADMIN_PASSWORD", "Admin@2026"))
+    # An empty value in .env means "not set" (use the demo default), never an empty password.
+    email = (os.getenv("ADMIN_EMAIL") or "admin.kndemo@gmail.com").strip().lower()
+    return email, os.getenv("ADMIN_PASSWORD") or "Admin@2026"
 PRODUCT_DIR = Path(__file__).parent / "seed_assets" / "products"
 def main():
     Base.metadata.drop_all(engine)
