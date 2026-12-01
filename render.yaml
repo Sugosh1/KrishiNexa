@@ -1,0 +1,28 @@
+# Render Blueprint: a public link for KrishiNexa (free plan, demo).
+#
+# FREE PLAN: the data (accounts, listings, bids, photos) is wiped whenever the site sleeps (after 15 minutes
+# without visitors), restarts or redeploys; demo data is loaded again on every start. To keep data, use
+# render-permanent.yaml instead (see the README, "Put it online").
+services:
+  - type: web
+    name: krishinexa
+    runtime: python
+    plan: free
+    # The website pages are already built in frontend/dist (committed), so only Python packages are installed.
+    buildCommand: pip install -r backend/requirements.txt
+    # ONE worker only: live bidding, chat rooms and rate limits live in memory. --proxy-headers makes the
+    # rate limits see each visitor's real address instead of Render's.
+    startCommand: cd backend && python -m uvicorn app.main:app --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips='*'
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.11
+      - key: AUTO_SEED
+        value: "true"
+      - key: ADMIN_PASSWORD
+        generateValue: true   # random; see it in Render: your service > Environment
+      - key: GEMINI_API_KEY
+        sync: false           # Render asks you for it when you create the service
+      - key: DATA_GOV_API_KEY
+        sync: false           # optional: live mandi prices

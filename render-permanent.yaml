@@ -1,0 +1,34 @@
+# Render Blueprint: KrishiNexa that KEEPS its data (paid plan + a 1 GB disk).
+# To use it: delete render.yaml, rename this file to render.yaml, commit and push (see the README).
+# Accounts, listings, bids and photos live on the disk and survive restarts and redeploys.
+services:
+  - type: web
+    name: krishinexa
+    runtime: python
+    plan: starter
+    # The website pages are already built in frontend/dist (committed), so only Python packages are installed.
+    buildCommand: pip install -r backend/requirements.txt
+    # ONE worker only: live bidding, chat rooms and rate limits live in memory. --proxy-headers makes the
+    # rate limits see each visitor's real address instead of Render's.
+    startCommand: cd backend && python -m uvicorn app.main:app --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips='*'
+    healthCheckPath: /api/health
+    disk:
+      name: krishinexa-data
+      mountPath: /var/data
+      sizeGB: 1
+    autoDeploy: true
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.11
+      - key: AUTO_SEED
+        value: "true"          # loads the demo data once, only while the database is empty
+      - key: DATABASE_URL
+        value: sqlite:////var/data/krishinexa.db
+      - key: UPLOAD_DIR
+        value: /var/data/uploads
+      - key: ADMIN_PASSWORD
+        generateValue: true   # random; see it in Render: your service > Environment
+      - key: GEMINI_API_KEY
+        sync: false           # Render asks you for it when you create the service
+      - key: DATA_GOV_API_KEY
+        sync: false           # optional: live mandi prices

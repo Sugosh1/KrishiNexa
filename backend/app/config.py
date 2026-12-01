@@ -51,6 +51,9 @@ SESSION_IN_URL = os.getenv("SESSION_IN_URL", "").lower() in ("1", "true", "yes")
 # Voice assistant (Gemini Live). The key stays on the server; browsers get a short-lived, single-use token.
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
 GEMINI_LIVE_MODEL = os.getenv("GEMINI_LIVE_MODEL", "gemini-3.8-live")
+# Hosting: AUTO_SEED=true loads the demo data on startup when the database has no users yet (for hosts such as
+# Render where nobody can run `python seed.py`). It never touches a database that already has users.
+AUTO_SEED = os.getenv("AUTO_SEED", "").strip().lower() in ("1", "true", "yes")
 GEMINI_VOICE = os.getenv("GEMINI_VOICE", "")  # optional prebuilt voice name, e.g. "Kore"; empty = model default
 VOICE_SESSION_MINUTES = _int("VOICE_SESSION_MINUTES", 30)
 

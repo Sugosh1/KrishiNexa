@@ -1,15 +1,18 @@
 """KrishiNexa API. Run with:  uvicorn app.main:app --reload --port 8001"""
 import asyncio
 import logging
+import sys
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from sqlalchemy import func, select
 
 from . import config
 from .database import SessionLocal, init_db
+from .models import User
 from .realtime import rooms
 from .routers import admin, chats, invoices, listings, notifications, prices, rewards, selections, shop, users, voice
 from .services.listings import close_expired
@@ -37,9 +40,28 @@ async def auto_close_loop():
         await asyncio.sleep(config.AUTO_CLOSE_INTERVAL_SECONDS)
 
 
+def seed_if_empty():
+    """First start on a fresh host: load the demo data (only when AUTO_SEED=true and there are no users)."""
+    if not config.AUTO_SEED:
+        return
+    db = SessionLocal()
+    try:
+        has_users = db.scalar(select(func.count(User.id))) > 0
+    finally:
+        db.close()
+    if has_users:
+        return
+    sys.path.insert(0, str(config.BASE_DIR))
+    import seed  # backend/seed.py
+
+    log.info("AUTO_SEED: empty database, loading demo data")
+    seed.main()
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     init_db()
+    seed_if_empty()
     config.UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
     rooms.loop = asyncio.get_running_loop()
     task = asyncio.create_task(auto_close_loop())

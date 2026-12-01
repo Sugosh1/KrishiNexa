@@ -11,6 +11,5 @@ __pycache__/
 *.db-wal
 backend/uploads/
 
-# Node
+# Node (frontend/dist is committed on purpose: Render serves the built site from it)
 node_modules/
-frontend/dist/
