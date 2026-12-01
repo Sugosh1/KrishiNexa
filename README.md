@@ -1,4 +1,5 @@
 # KrishiNexa
+Website Link- https://krishinexa-we0a.onrender.com
 
 **A multilingual, voice-driven crop marketplace for Indian farmers: live auctions over WebSockets, escrow payments with dispute resolution, real mandi prices, and a Gemini Live AI agent that operates the whole website by voice.**
 
